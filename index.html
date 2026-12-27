@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Récits de route</title>
+<meta name="description" content="Une voix raconte l'histoire des lieux que vous traversez.">
+<meta name="theme-color" content="#6a3a1c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map" aria-label="Carte"></div>
+
+<header>
+  <form id="search" role="search">
+    <input id="dest" type="search" placeholder="Adresse, ville, monument" aria-label="Destination" autocomplete="off" enterkeyhint="search">
+    <button type="submit">Chercher</button>
+  </form>
+  <ul id="results" hidden></ul>
+  <div id="trip" hidden><span id="sign" aria-hidden="true"></span><div><strong id="dist"></strong><b id="turn"></b><small id="left"></small></div><button id="clear">Quitter</button></div>
+</header>
+<button id="recenter" hidden>Me suivre</button>
+
+<main id="sheet">
+  <section id="welcome">
+    <h1>Récits de route</h1>
+    <p>Un GPS qui raconte : le nom d’une rue, une légende, une anecdote : une voix vous raconte les lieux que vous traversez.</p>
+    <div class="row"><button id="go" class="main">Démarrer</button><button id="demo">Essayer sans bouger</button><button id="openset2">Réglages</button></div>
+    <p class="small">L'essai simule un trajet de Blois à Amboise. Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et au service d’itinéraires si vous choisissez une destination. En voiture, lancez le récit avant de partir.</p>
+  </section>
+  <section id="player" hidden>
+    <p id="status" role="status"></p>
+    <div id="story" hidden>
+      <img id="photo" alt="" hidden>
+      <h2 id="title"></h2>
+      <p id="where"></p>
+      <p id="text"></p>
+      <a id="source" hidden target="_blank" rel="noopener">Texte : Wikipédia, CC BY-SA</a>
+    </div>
+    <div class="row controls">
+      <button id="pause" class="main">Pause</button>
+      <button id="more" disabled>En savoir plus</button>
+      <button id="next">Autre lieu</button>
+    </div>
+    <div class="row foot"><button id="openlog">Carnet</button><button id="openset">Réglages</button><button id="stop">Arrêter</button></div>
+  </section>
+</main>
+
+<dialog id="log"><h2>Carnet de voyage</h2><ol></ol><div class="row"><button id="wipe">Tout effacer</button><button class="close main">Fermer</button></div></dialog>
+<dialog id="set"><h2>Réglages</h2>
+  <label>Je me déplace <select id="move"><option value="car">En voiture</option><option value="bike">À vélo</option><option value="foot">À pied</option></select></label>
+  <label>Longueur des récits <select id="len"><option value="2">Petite phrase et anecdote</option><option value="4">Courte</option><option value="8">Moyenne</option><option value="16">Longue</option></select></label>
+  <label>Silence entre deux récits <select id="gap"><option value="10">10 secondes</option><option value="45">45 secondes</option><option value="180">3 minutes</option><option value="600">10 minutes</option></select></label>
+  <label>Noms des rues <select id="rues"><option value="oui">Les expliquer en passant</option><option value="non">Ne rien dire</option></select></label>
+  <label>Vitesse de la voix <select id="rate"><option value="0.85">Lente</option><option value="1">Normale</option><option value="1.15">Rapide</option></select></label>
+  <label>Voix <select id="voice"></select></label>
+  <div class="row"><button class="close main">Fermer</button></div>
+</dialog>
+<script src="vendor/leaflet.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

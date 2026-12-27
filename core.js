@@ -1,0 +1,168 @@
+// Logique pure (sans navigateur) : géométrie, choix du lieu, écriture du récit.
+const R = 6371000, rad = d => d * Math.PI / 180;
+
+export function distance(a, b) {
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lon - a.lon) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+export function bearing(a, b) {
+  const y = Math.sin(rad(b.lon - a.lon)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) -
+    Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lon - a.lon));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+// Écart signé entre deux caps, de -180 (gauche) à 180 (droite)
+export const turn = (from, to) => ((to - from + 540) % 360) - 180;
+
+// Position et cap après `meters` le long d'un tracé
+export function along(path, meters) {
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i], d = distance(a, b);
+    if (d > 0 && meters <= d) {
+      const t = meters / d;
+      return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, heading: bearing(a, b), done: false };
+    }
+    meters -= d;
+  }
+  return { ...path.at(-1), heading: null, done: true };
+}
+
+// Distance (en mètres) entre un point et un tracé
+export function offPath(p, path) {
+  const kx = 111320 * Math.cos(rad(p.lat)), ky = 110540;
+  let best = Infinity;
+  for (let i = 1; i < path.length; i++) {
+    const ax = (path[i - 1].lon - p.lon) * kx, ay = (path[i - 1].lat - p.lat) * ky;
+    const dx = (path[i].lon - p.lon) * kx - ax, dy = (path[i].lat - p.lat) * ky - ay;
+    const l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+
+// Plus on va vite, plus on regarde loin (environ 4 minutes de trajet)
+export const searchRadius = speed => Math.round(Math.max(1000, Math.min(10000, (speed || 0) * 240)));
+
+const RICH = /château|abbaye|cathédrale|basilique|prieuré|chapelle|église|monastère|ruine|bataille|siège de|grotte|mégalith|dolmen|menhir|légende|fort|citadelle|rempart|tour |moulin|pont|phare|musée|manoir|palais|site archéologique|oppidum|village|commune|ville|cité|forêt|col |mont |île|lac|gorge|cascade|volcan|mine/i;
+const DULL = /^(liste|canton|arrondissement|communauté (de communes|d'agglomération)|élections?|ligne |autoroute|route (nationale|départementale)|gare|aire urbaine|unité urbaine|circonscription|lycée|collège|école|stade|championnat|réseau)|entreprise|club (sportif|de)|homonymie/i;
+
+export function score(place, pos, heading, radius) {
+  const d = distance(pos, place);
+  if (d > radius) return -Infinity;
+  const text = `${place.title} ${place.description || ''}`;
+  let s = Math.log2(1 + (place.length || 0) / 1000) - 3 * d / radius;
+  if (RICH.test(text)) s += 2;
+  if (DULL.test(place.title) || DULL.test(place.description || '')) s -= 5;
+  if (heading != null && d > 150) {
+    const a = Math.abs(turn(heading, bearing(pos, place)));
+    s += a < 60 ? 2 : a > 110 ? -4 : 0;   // devant nous / déjà dépassé
+  }
+  return s;
+}
+export function pick(places, pos, heading, radius, heard) {
+  let best = null, top = 0;
+  for (const p of places) {
+    if (heard.has(p.id)) continue;
+    const s = score(p, pos, heading, radius);
+    if (s > top) { top = s; best = p; }
+  }
+  return best;
+}
+
+const ROMAN = { I: 1, V: 5, X: 10, L: 50, C: 100 };
+const roman = s => [...s].reduce((n, c, i) => n + (ROMAN[c] < (ROMAN[s[i + 1]] || 0) ? -ROMAN[c] : ROMAN[c]), 0);
+
+// Rend un texte encyclopédique agréable à écouter
+export function forVoice(t) {
+  t = t.replace(/\[[^\]]*\]/g, '');
+  for (let p = ''; p !== t;) { p = t; t = t.replace(/\s*\([^()]*\)/g, ''); }
+  return t
+    .replace(/\bav(?:ant|\.)\s*J\.?[-\s]*C\.?/g, 'avant Jésus-Christ')
+    .replace(/\bapr?(?:ès|\.)\s*J\.?[-\s]*C\.?/g, 'après Jésus-Christ')
+    .replace(/\b([IVXLC]+)(er|e|ème)(?=\s+(?:et\b|ou\b|au\b|siècles?|s\.))/g, (_, r, x) => roman(r) + x)
+    .replace(/\bs\.(?=\s)/g, 'siècle')
+    .replace(/km²|km2/g, 'kilomètres carrés').replace(/(\d)\s*km\b/g, '$1 kilomètres')
+    .replace(/(\d)\s*ha\b/g, '$1 hectares').replace(/(\d)\s*m\b(?!²)/g, '$1 mètres')
+    .replace(/\bSt[- ](?=[A-ZÉ])/g, 'Saint-').replace(/\bSte[- ](?=[A-ZÉ])/g, 'Sainte-')
+    .replace(/\s+([,.])/g, '$1').replace(/,\s*,/g, ',').replace(/\s+/g, ' ').trim();
+}
+
+export function sentences(t) {
+  const out = [];
+  for (const part of t.split(/(?<=[.!?…]["»]?)\s+(?=[A-ZÀ-ÖØ-Þ«"0-9])/)) {
+    const last = out.at(-1);
+    // Ne pas couper après une abréviation ou une initiale (« M. », « J. »)
+    if (last && /(^|[\s.'’-])([A-Z]|MM|Mme|Dr|Mgr|cf|env|vol|etc)\.$/.test(last)) out[out.length - 1] += ' ' + part;
+    else if (part.trim()) out.push(part.trim());
+  }
+  return out;
+}
+
+export function sections(extract) {
+  const out = [{ path: '', text: '' }], stack = [];
+  for (const line of extract.split('\n')) {
+    const m = line.match(/^(={2,6})\s*(.+?)\s*\1\s*$/);
+    if (m) {
+      stack.length = Math.min(stack.length, m[1].length - 2);
+      stack[m[1].length - 2] = m[2];
+      out.push({ path: stack.filter(Boolean).join(' / '), text: '' });
+    } else if (line.trim()) out.at(-1).text += line.trim() + '\n';
+  }
+  return out.filter(s => s.text);
+}
+
+const ORDER = [
+  /légende|anecdote|tradition|folklore|mystère|trésor|fantôme/i,
+  /histoire|historique|origine|moyen âge|antiquité|préhistoire|révolution|guerre|époque|siècle/i,
+  /toponym|étymolog|\bnom\b/i,
+  /personnalit|patrimoine|culture|monument|architecture|description/i,
+];
+const SKIP = /référence|bibliograph|voir aussi|lien|notes|source|démograph|population|politique|administrat|élection|climat|urbanisme|économie|héraldique|jumelage|transport|enseignement|sport|liste/i;
+
+// Transforme un article en phrases à dire : une présentation, puis les passages les plus racontables.
+export function buildStory(extract) {
+  const all = sections(extract), intro = [], body = [];
+  const clean = text => text.split('\n').flatMap(l => sentences(forVoice(l)))
+    .filter(s => s.length > 25 && s.length < 600 && /[.!?…»"]$/.test(s));
+  const lead = all[0]?.path === '' ? clean(all[0].text) : [];
+  intro.push(...lead.slice(0, 2));
+  const used = new Set();
+  for (const re of ORDER) for (const s of all)
+    if (s.path && !used.has(s) && re.test(s.path) && !SKIP.test(s.path)) { used.add(s); body.push(...clean(s.text)); }
+  return [...new Set([...intro, ...body, ...lead.slice(2)])];
+}
+
+export function opening(place, pos, heading) {
+  const d = distance(pos, place);
+  const far = d < 150 ? 'Juste ici' : d < 950 ? `À ${Math.max(200, Math.round(d / 100) * 100)} mètres`
+    : d < 1500 ? 'À un kilomètre environ' : `À ${Math.round(d / 1000)} kilomètres`;
+  if (heading == null || d < 150) return `${far} : ${place.title}.`;
+  const a = turn(heading, bearing(pos, place));
+  const side = Math.abs(a) < 25 ? 'devant vous' : Math.abs(a) > 140 ? 'derrière vous' : a > 0 ? 'sur votre droite' : 'sur votre gauche';
+  return `${far}, ${side} : ${place.title}.`;
+}
+
+const FUN = [
+  [/légende|raconte|racontait|rumeur|diable|fantôme|sorci|dragon|trésor|miracle/i, 4],
+  [/surnom|sobriquet|insolite|curieu|étrange|cocasse|bizarre|anecdote|plaisant|moqu|rire|farce|ironi|pari\b/i, 4],
+  [/par erreur|oubli|refus|scandale|dispute|querelle|(?<!\p{L})vol(ée?s?|er|eurs?)(?!\p{L})|évad|s'enfui|amant|maîtresse|duel|ivre|\bvin\b|cochon|(?<!\p{L})ânes?\b|\bchats?\b/iu, 3],
+  [/tradition|selon|viendrait|doit son nom|\brois?\b|\breine\b|premi[eè]re? fois|record|unique|le plus|la plus/i, 1.5],
+];
+// La phrase la plus savoureuse qui se comprend toute seule
+export function anecdote(list) {
+  let best = null, top = 0;
+  for (const s of list) {
+    if (s.length > 280 || /^(il|elle|ils|elles|ce|cet|cette|ces|celui|celle|ceux|celles|mais|puis|ainsi|cependant|toutefois|en effet|de plus|son|sa|ses|leurs?)\b/i.test(s)) continue;
+    if (/massacre|déport|tortur|viol|exécut|génocide|suicid/i.test(s)) continue;   // jamais présenté comme amusant
+    const v = FUN.reduce((n, [re, w]) => n + (re.test(s) ? w : 0), 0);
+    if (v > top) { top = v; best = s; }
+  }
+  return best;
+}
+// Version « petite phrase » : l'essentiel, puis l'anecdote ; le reste vient avec « En savoir plus »
+export function brief(all) {
+  const a = anecdote(all.slice(1)) || all[1];
+  return [all[0], a, ...all.slice(1).filter(s => s !== a)].filter(Boolean);
+}

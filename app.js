@@ -1,0 +1,467 @@
+import { distance, along, searchRadius, pick, buildStory, brief, opening } from './core.js';
+import { streetsNear, knownName, knownKind, person, isPerson, overpassQuery, readOverpass } from './streets.js';
+import { prepare, progress, announce, nextStep, calm, arrow } from './nav.js';
+import { DEMO } from './demo.js';
+
+const $ = id => document.getElementById(id);
+const WIKI = 'https://fr.wikipedia.org/w/api.php';
+const ROUTERS = {
+  car: 'https://router.project-osrm.org/route/v1/driving/',
+  bike: 'https://routing.openstreetmap.de/routed-bike/route/v1/driving/',
+  foot: 'https://routing.openstreetmap.de/routed-foot/route/v1/driving/',
+};
+const PHOTON = 'https://photon.komoot.io/api/?';
+const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
+
+// ---------- Mémoire locale ----------
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
+const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', move: 'car', voice: '', ...load('prefs', {}) };
+let log = load('log', []);
+const heard = new Set(log.map(e => e.id));
+
+// ---------- État ----------
+let mode = null;                 // null | 'gps' | 'demo'
+let pos = null;                  // { lat, lon, heading, speed, at }
+let places = [], fetchedAt = null, fetchedRadius = 0, fetchedTime = 0;
+let current = null;              // { place, all, from }
+let paused = false, busy = false, quietUntil = 0, retryAt = 0;
+let net = null, netAt = null, netRetry = 0, netBusy = false;   // rues autour de nous
+let commune = '', streetQuiet = 0;
+const toldStreets = new Set(), toldPhrases = new Set();
+let run = 0;                     // change à chaque nouveau récit : annule les réponses en retard
+let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest = false;
+let watchId = null, simTimer = null, lock = null;
+
+const status = t => { $('status').textContent = t; };
+
+// ---------- Carte ----------
+const map = L.map('map', { zoomControl: false }).setView([46.8, 2.4], 6);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© contributeurs OpenStreetMap' }).addTo(map);
+new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+const dots = L.layerGroup().addTo(map);
+const line = L.polyline([], { color: '#0b4ea2', weight: 6, opacity: .8 }).addTo(map);
+const me = L.marker([0, 0], { icon: L.divIcon({ className: 'me', iconSize: [24, 24] }), keyboard: false, zIndexOffset: 1000 });
+let follow = true;
+map.on('dragstart', () => { follow = false; $('recenter').hidden = !pos; });
+$('recenter').onclick = () => { follow = true; $('recenter').hidden = true; if (pos) map.setView(pos, nav ? 16 : 14); };
+
+function drawPlaces() {
+  dots.clearLayers();
+  for (const p of places) {
+    const on = current?.place.id === p.id;
+    const label = document.createElement('span');
+    label.textContent = p.title;     // jamais de HTML venu de l'extérieur
+    L.circleMarker(p, { radius: on ? 13 : 9, color: '#fff', weight: 2, fillColor: heard.has(p.id) && !on ? '#a08c7e' : '#6a3a1c', fillOpacity: 1 })
+      .bindTooltip(label).on('click', () => mode && tell(p)).addTo(dots);
+  }
+}
+
+// ---------- Réseau ----------
+async function getJSON(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
+  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { wait: +r.headers.get('retry-after') || 0 });
+  const d = await r.json();
+  if (d.error) throw new Error(d.error.code);   // Wikipédia signale ses pannes avec un statut 200
+  return d;
+}
+const wiki = params => getJSON(`${WIKI}?${new URLSearchParams({ action: 'query', format: 'json', formatversion: 2, origin: '*', ...params })}`);
+const toPlace = p => p.coordinates?.[0] && {
+  id: p.pageid, title: p.title, lat: p.coordinates[0].lat, lon: p.coordinates[0].lon,
+  description: p.description || '', length: p.length || 0, thumb: p.thumbnail?.source || '',
+};
+const PROPS = { prop: 'coordinates|description|info|pageimages', piprop: 'thumbnail', pithumbsize: 240, pilimit: 50, colimit: 50 };
+
+async function refreshPlaces(radius) {
+  const here = { ...pos };
+  const d = await wiki({ ...PROPS, generator: 'geosearch', ggscoord: `${here.lat}|${here.lon}`, ggsradius: radius, ggslimit: 50 });
+  places = (d.query?.pages || []).map(toPlace).filter(Boolean);
+  fetchedAt = here; fetchedRadius = radius; fetchedTime = Date.now();
+  drawPlaces();
+}
+async function article(id) {
+  const d = await wiki({ prop: 'extracts', explaintext: 1, exsectionformat: 'wiki', pageids: id });
+  return d.query?.pages?.[0]?.extract || '';
+}
+
+// ---------- Voix ----------
+const synth = window.speechSynthesis;
+let voices = [];
+function loadVoices() {
+  voices = (synth?.getVoices() || []).filter(v => /^fr/i.test(v.lang));
+  $('voice').replaceChildren(new Option('Automatique', ''), ...voices.map(v => new Option(v.name, v.voiceURI)));
+  $('voice').value = voices.some(v => v.voiceURI === prefs.voice) ? prefs.voice : '';
+}
+if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
+
+// Une phrase à la fois : Chrome coupe les longs textes, et la pause native ne marche pas sur Android.
+// Les consignes de route passent devant le récit, même en pause ; la phrase coupée est ensuite redite.
+const speech = { queue: [], i: 0, token: 0, live: null, done: null, urgent: null };
+function speak(queue, done) { Object.assign(speech, { queue, done, i: 0 }); if (!speech.urgent) sayNext(); }
+function guide(text) { speech.urgent = text; speech.token++; synth?.cancel(); sayNext(); }
+function sayNext() {
+  const token = ++speech.token, urgent = speech.urgent;
+  if (!urgent) {
+    if (paused) return;
+    if (speech.i >= speech.queue.length) { const f = speech.done; speech.done = null; f?.(); return; }
+  }
+  const text = urgent || speech.queue[speech.i];
+  if (!urgent) $('text').textContent = text;
+  const go = () => {
+    if (token !== speech.token) return;
+    if (urgent) speech.urgent = null; else speech.i++;
+    sayNext();
+  };
+  // Secours si le moteur vocal est muet ou n'annonce jamais la fin
+  const limit = setTimeout(() => { if (token === speech.token) { synth?.cancel(); go(); } }, synth ? 8000 + text.length * 160 : 1500 + text.length * 65);
+  if (!synth) return;
+  const u = speech.live = new SpeechSynthesisUtterance(text);   // référence gardée, sinon « end » peut se perdre
+  u.lang = 'fr-FR'; u.rate = +prefs.rate;
+  const v = voices.find(v => v.voiceURI === prefs.voice);
+  if (v) u.voice = v;
+  u.onend = () => { clearTimeout(limit); go(); };
+  u.onerror = e => {
+    clearTimeout(limit);
+    if (token !== speech.token) return;
+    if (urgent) return go();
+    if (e.error === 'not-allowed') { setPaused(true); status('Le téléphone a bloqué la voix. Touchez « Reprendre ».'); }
+    else setTimeout(go, 1500 + text.length * 65);   // le texte reste lisible à l'écran
+  };
+  synth.speak(u);
+}
+// Fait taire le récit, jamais une consigne en cours
+function hush() {
+  speech.done = null; speech.queue = []; speech.i = 0;
+  if (!speech.urgent) { speech.token++; synth?.cancel(); }
+}
+function setPaused(p) {
+  paused = p;
+  $('pause').textContent = p ? 'Reprendre' : 'Pause';
+  if (p) { if (!speech.urgent) { speech.token++; synth?.cancel(); } status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
+  else { status(current ? 'Récit en cours' : 'À l’écoute du paysage…'); if (speech.done && !speech.urgent) sayNext(); }
+}
+
+// ---------- Récit ----------
+const talking = () => !!(speech.done || speech.urgent);
+
+async function tell(place, hello) {
+  const id = ++run;
+  hush(); if (paused) setPaused(false);
+  busy = true; status(`Je me renseigne sur ${place.title}…`);
+  let all;
+  try { all = buildStory(await article(place.id)); if (prefs.len === '2') all = brief(all); }
+  catch (e) { if (id === run) { busy = false; offline(e); } return; }
+  if (id !== run) return;
+  busy = false; heard.add(place.id);
+  if (all.length < 2) { status('Pas assez à raconter ici, je cherche plus loin.'); drawPlaces(); return; }
+  current = { place, all, from: +prefs.len };
+  log = [{ id: place.id, title: place.title, description: place.description, at: Date.now() }, ...log.filter(e => e.id !== place.id)].slice(0, 500);
+  save('log', log);
+  const intro = hello || opening(place, pos, pos.heading);
+  $('story').hidden = false; $('title').textContent = place.title;
+  $('where').textContent = hello ? 'Vous êtes ici' : intro.split(' : ')[0];
+  $('photo').hidden = !place.thumb; if (place.thumb) $('photo').src = place.thumb; else $('photo').removeAttribute('src');
+  credit(place.id);
+  drawPlaces();
+  startPart([intro, ...all.slice(0, current.from)]);
+}
+function credit(id) { $('source').hidden = !id; if (id) $('source').href = `https://fr.wikipedia.org/?curid=${id}`; }
+function startPart(list) {
+  status('Récit en cours');
+  $('more').disabled = current.from >= current.all.length;
+  speak(list, () => {
+    streetQuiet = Date.now() + 12000;
+    quietUntil = Math.max(quietUntil, Date.now() + (current.street ? 15 : +prefs.gap) * 1000);
+    status('Récit terminé. Le prochain viendra tout seul.');
+  });
+}
+$('more').onclick = () => {
+  if (!current) return;
+  if (paused) setPaused(false);
+  // Si le récit n'est pas fini, on enchaîne la suite sans rien sauter
+  const rest = speech.done ? speech.queue.slice(speech.i) : [];
+  const add = current.all.slice(current.from, current.from + 8);
+  current.from += 8; hush(); startPart([...rest, ...add]);
+};
+$('next').onclick = () => {
+  run++; busy = false; hush(); if (paused) setPaused(false);
+  quietUntil = 0; retryAt = 0; status('Je cherche un autre lieu…'); think();
+};
+$('pause').onclick = () => setPaused(!paused);
+
+function offline(e) {
+  const wait = Math.min(300, Math.max(20, e?.wait || 0));
+  retryAt = Date.now() + wait * 1000;
+  status(`${navigator.onLine ? 'Wikipédia ne répond pas' : 'Pas de réseau ici'}. Je réessaie dans ${wait} secondes.`);
+}
+
+// ---------- Rues et communes ----------
+async function refreshNet() {
+  const radius = Math.round(Math.max(350, Math.min(1000, (pos.speed || 0) * 60)));
+  if (netBusy || Date.now() < netRetry || (netAt && distance(netAt, pos) < netAt.radius * .6)) return;
+  netBusy = true;
+  const here = { ...pos, radius };
+  try { const n = readOverpass(await getJSON(OVERPASS + encodeURIComponent(overpassQuery(here, radius)))); if (mode) { net = n; netAt = here; } }
+  catch (e) { netRetry = Date.now() + Math.max(60, e.wait || 0) * 1000; }   // sans les rues, les lieux continuent
+  finally { netBusy = false; }
+}
+const ABOUT = { prop: 'extracts|pageprops', ppprop: 'disambiguation', explaintext: 1, exsectionformat: 'wiki', redirects: 1 };
+async function page(title) {
+  const p = (await wiki({ ...ABOUT, titles: title })).query?.pages?.[0];
+  return p && !p.missing && p.extract && p.pageprops?.disambiguation == null ? p : null;
+}
+// Ce qu'on peut dire d'une rue, du plus sûr au plus général
+async function streetStory(s) {
+  if (s.wikidata || s.origin) {
+    let title = '', desc = s.origin;
+    if (/^Q\d+$/.test(s.wikidata)) {
+      const q = new URLSearchParams({ action: 'wbgetentities', format: 'json', origin: '*', ids: s.wikidata, props: 'labels|descriptions|sitelinks', languages: 'fr', sitefilter: 'frwiki' });
+      const e = (await getJSON('https://www.wikidata.org/w/api.php?' + q)).entities?.[s.wikidata];
+      title = e?.sitelinks?.frwiki?.title || '';
+      desc = [e?.labels?.fr?.value, e?.descriptions?.fr?.value].filter(Boolean).join(', ') || desc;
+    }
+    const p = title && await page(title), all = p ? brief(buildStory(p.extract)) : [];
+    if (all.length) return { id: p.pageid, all };
+    if (desc) return { all: [`Ce nom évoque ${desc}.`] };
+  }
+  const known = knownName(s.name); if (known) return { all: [known] };
+  const who = person(s.name), p = who && await page(who);
+  if (p && isPerson(p.extract)) {
+    const all = brief(buildStory(p.extract));
+    if (all.length) return { id: p.pageid, all: [`Sans doute en hommage à ${p.title}.`, ...all], sure: false };
+  }
+  const kind = knownKind(s.name); return kind && { all: [kind] };
+}
+async function street() {
+  if (prefs.rues !== 'oui' || !net || pos.speed > 20 || Date.now() < streetQuiet) return false;
+  const s = streetsNear(pos, net.streets, Math.max(20, Math.min(35, pos.accuracy || 0))).find(s => !toldStreets.has(s.name + commune));
+  if (!s) return false;
+  const id = run, found = await streetStory(s);
+  if (id !== run) return true;
+  toldStreets.add(s.name + commune);
+  if (!found || toldPhrases.has(found.all[0])) return false;   // la même blague ne sert qu'une fois
+  toldPhrases.add(found.all[0]);
+  const n = found.id ? (found.sure === false ? 3 : 2) : found.all.length;
+  current = { place: { id: null }, all: found.all, from: n, street: true };
+  $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = 'Le nom de la rue';
+  $('photo').hidden = true; credit(found.id); drawPlaces();
+  startPart([`${s.name}.`, ...found.all.slice(0, n)]);
+  return true;
+}
+async function newCommune() {
+  const c = net?.commune; if (!c || c.name === commune) return false;
+  const id = run, d = await wiki({ ...PROPS, titles: c.wiki, redirects: 1 });
+  if (id !== run) return true;
+  commune = c.name;
+  const p = (d.query?.pages || []).map(toPlace).find(Boolean);
+  if (!p || heard.has(p.id)) return false;
+  await tell(p, `Vous êtes à ${c.name}.`); return true;
+}
+
+// Le cœur : faut-il raconter quelque chose maintenant ?
+async function think() {
+  if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav, pos.speed))) return;
+  const id = run;
+  if (prefs.rues === 'oui') refreshNet();
+  busy = true;
+  try {
+    // Une panne sur les rues ne doit pas empêcher de raconter les lieux
+    if (Date.now() >= retryAt) {
+      try { if (await newCommune() || await street()) return; }
+      catch (e) { if (id !== run) return; streetQuiet = Date.now() + Math.max(30, e.wait || 0) * 1000; }
+    }
+    if (id !== run || Date.now() < quietUntil || Date.now() < retryAt) return;
+    for (const radius of new Set([searchRadius(pos.speed), 10000])) {
+      const stale = !fetchedAt || fetchedRadius < radius || distance(fetchedAt, pos) > fetchedRadius / 4 || Date.now() - fetchedTime > 3600e3;
+      if (stale) await refreshPlaces(radius);
+      if (id !== run) return;
+      const p = pick(places, pos, pos.heading, radius, heard);
+      if (p) { await tell(p); return; }
+    }
+    status('Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
+  } catch (e) { if (id === run) offline(e); }
+  finally { if (id === run) busy = false; }
+}
+setInterval(think, 3000);
+
+// ---------- Position ----------
+function moved(p) {
+  const first = !pos;
+  pos = p; me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
+  if (first) map.setView(p, nav ? 16 : 14); else if (follow) map.panTo(p);
+  if (nav) navigate();
+  if (first) think();
+}
+const km = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0).replace('.', ',')} km`;
+
+// ---------- Guidage ----------
+const hm = s => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+function banner(sign, big, text, small) {
+  $('trip').hidden = false;
+  for (const [id, t] of [['sign', sign], ['dist', big], ['turn', text], ['left', small]]) $(id).textContent = t;
+}
+function navigate() {
+  progress(nav, pos);
+  const left = nav.total - nav.m;
+  if (left < 25 && nav.off < 50) {
+    guide(`Vous êtes à destination : ${dest.title}.`); endNav();
+    status('Vous êtes à destination. Les récits continuent.'); return;
+  }
+  // Trois positions de suite hors du tracé avant de recalculer : le GPS saute parfois
+  astray = nav.off > Math.max(45, pos.accuracy || 0) ? astray + 1 : 0;
+  if (astray >= 3 && mode === 'gps') {
+    banner('↺', '', 'Vous avez quitté l’itinéraire', 'Je recalcule…');
+    if (Date.now() - reroutedAt > 15000) drawRoute();
+    return;
+  }
+  const s = nextStep(nav), secs = nav.duration * left / nav.total;
+  const arrival = new Date(Date.now() + secs * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (s) banner(arrow(s), km(Math.max(0, s.at - nav.m)), s.text[0].toUpperCase() + s.text.slice(1), `Reste ${km(left)}, ${hm(secs)}. Arrivée à ${arrival}`);
+  const t = announce(nav, pos.speed); if (t) guide(t);
+}
+function endNav() {
+  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]);
+  $('trip').hidden = true; $('search').hidden = false;
+}
+
+let anchor = null;
+function onGPS({ coords: c }) {
+  if (c.accuracy > 2000) { if (!pos) status('Position encore imprécise…'); return; }
+  const p = { lat: c.latitude, lon: c.longitude, speed: c.speed || 0, accuracy: c.accuracy, heading: null };
+  // Le cap du GPS n'est fiable qu'en mouvement ; sinon on le déduit du chemin parcouru
+  if (c.heading != null && !Number.isNaN(c.heading) && p.speed > 1) p.heading = c.heading;
+  else if (anchor && distance(anchor, p) > 30) p.heading = along([anchor, p], 1).heading;
+  else if (anchor) p.heading = pos?.heading ?? null;
+  if (!anchor || distance(anchor, p) > 30) anchor = p;
+  moved(p);
+}
+function gpsError(e) {
+  if (e.code === 1) { stop(); fail('L’accès à la position est refusé. Autorisez-le pour ce site dans les réglages du téléphone, puis relancez.'); }
+  else status('Signal GPS perdu, j’attends qu’il revienne…');
+}
+const fail = t => { document.querySelector('#welcome .small').textContent = t; };
+
+function simulate(path, kmh = 30) {
+  clearInterval(simTimer);
+  let m = 0, t = Date.now();
+  const step = () => {
+    const now = Date.now(); if (!paused) m += (now - t) / 1000 * kmh / 3.6; t = now;
+    const p = along(path, m);
+    moved({ lat: p.lat, lon: p.lon, heading: p.heading ?? pos?.heading ?? null, speed: p.done ? 0 : kmh / 3.6 });
+    if (p.done) clearInterval(simTimer);
+  };
+  step(); simTimer = setInterval(step, 1000);
+}
+
+async function keepAwake() {
+  try { if (mode && document.visibilityState === 'visible') lock = await navigator.wakeLock?.request('screen'); } catch { /* batterie faible */ }
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+function start(kind) {
+  if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
+  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); toldPhrases.clear(); anchor = null; quietUntil = retryAt = 0; follow = true;
+  // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
+  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance('C’est parti.'); u.lang = 'fr-FR'; synth.speak(u); }
+  $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
+  setPaused(false); $('search').hidden = !!nav;
+  if (nav) { nav.m = 0; nav.steps.forEach(x => { x.said = 0; }); map.setZoom(16); }
+  if (kind === 'gps') {
+    status('Je cherche votre position…');
+    watchId = navigator.geolocation.watchPosition(onGPS, gpsError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  } else {
+    simulate(nav?.path || DEMO);
+    if (!nav) { dest = { title: 'Amboise', lat: 47.413, lon: 0.985 }; demoDest = true; line.setLatLngs(DEMO); drawRoute(); }
+  }
+  keepAwake();
+}
+function stop() {
+  run++; speech.urgent = null; hush(); $('search').hidden = false; if (demoDest) endNav(); mode = null; current = null; busy = false; paused = false;
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; clearInterval(simTimer); lock?.release(); lock = null;
+  me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
+  if (!nav) line.setLatLngs([]);
+  $('recenter').hidden = true; $('player').hidden = true; $('welcome').hidden = false;
+}
+$('go').onclick = () => start('gps');
+$('demo').onclick = () => start('demo');
+$('stop').onclick = stop;
+
+// ---------- Destination ----------
+$('search').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('dest').value.trim(); if (!q) return;
+  $('dest').blur(); showNote('Recherche…');
+  try {
+    const c = pos || map.getCenter(), near = pos || map.getZoom() > 8 ? { lat: c.lat.toFixed(2), lon: (c.lon ?? c.lng).toFixed(2) } : {};
+    const d = await getJSON(PHOTON + new URLSearchParams({ q, lang: 'fr', limit: 7, ...near }));
+    const found = d.features.map(f => {
+      const p = f.properties, addr = [p.housenumber, p.street].filter(Boolean).join(' ');
+      const title = p.name || addr || p.city;
+      return { title, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
+        description: [...new Set([addr, p.postcode, p.city, p.county, p.country])].filter(x => x && x !== title).join(', ') };
+    }).filter(p => p.title);
+    if (!found.length) return showNote('Aucun lieu trouvé. Essayez une adresse avec la ville.');
+    $('results').replaceChildren(...found.map(p => {
+      const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small');
+      b.textContent = p.title; s.textContent = p.description; b.append(s);
+      b.onclick = () => { dest = p; nav = null; demoDest = false; $('results').hidden = true; $('dest').value = ''; drawRoute(true); };
+      li.append(b); return li;
+    }));
+  } catch { showNote('La recherche a échoué. Vérifiez le réseau.'); }
+};
+function showNote(t) {
+  const li = document.createElement('li'); li.className = 'note'; li.textContent = t;
+  $('results').replaceChildren(li); $('results').hidden = false;
+}
+$('dest').oninput = () => { $('results').hidden = true; };
+
+const locate = () => new Promise((ok, no) => navigator.geolocation
+  ? navigator.geolocation.getCurrentPosition(g => ok({ lat: g.coords.latitude, lon: g.coords.longitude }), no, { timeout: 15000, maximumAge: 60000 }) : no());
+
+async function drawRoute(fit) {
+  const id = ++routing, target = dest; reroutedAt = Date.now();
+  if (fit) banner('…', '', target.title, 'Calcul de l’itinéraire');
+  try {
+    const from = demoDest ? DEMO[0] : pos || await locate();
+    const d = await getJSON(`${ROUTERS[prefs.move]}${from.lon},${from.lat};${target.lon},${target.lat}?overview=full&geometries=geojson&steps=true`);
+    if (id !== routing) return;
+    nav = prepare(d.routes[0]); astray = 0; line.setLatLngs(nav.path);
+    if (mode) {
+      $('search').hidden = true;
+      if (fit) guide(`En route vers ${target.title}.`);
+      map.setZoom(16); follow = true; $('recenter').hidden = true;
+      if (mode === 'demo') simulate(nav.path); else navigate();
+    } else {
+      banner('⚑', '', target.title, `${km(nav.total)}, ${hm(nav.duration)}. Touchez Démarrer pour partir`);
+      map.fitBounds(line.getBounds(), { padding: [40, 70] });
+    }
+  } catch {
+    if (id !== routing) return;
+    if (demoDest) { dest = null; demoDest = false; }        // l'essai continue sur le trajet enregistré
+    else if (!nav) banner('!', '', target.title, 'Itinéraire indisponible. Vérifiez le réseau et la position.');
+  }
+}
+$('clear').onclick = () => { endNav(); if (mode === 'demo') { clearInterval(simTimer); pos.speed = 0; } };
+
+// ---------- Carnet et réglages ----------
+$('openlog').onclick = () => {
+  const ol = document.querySelector('#log ol');
+  ol.replaceChildren(...log.map(e => {
+    const li = document.createElement('li'), a = document.createElement('a'), s = document.createElement('small');
+    a.href = `https://fr.wikipedia.org/?curid=${e.id}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = e.title;
+    s.textContent = [e.description, new Date(e.at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })].filter(Boolean).join(' · ');
+    li.append(a, s); return li;
+  }));
+  if (!log.length) ol.textContent = 'Les lieux racontés s’inscriront ici.';
+  $('log').showModal();
+};
+$('wipe').onclick = () => { log = []; heard.clear(); save('log', log); $('log').close(); drawPlaces(); };
+$('openset').onclick = $('openset2').onclick = () => $('set').showModal();
+document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
+for (const k of ['len', 'gap', 'rate', 'rues', 'move', 'voice']) {
+  if (k !== 'voice') $(k).value = prefs[k];
+  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'move' && dest && mode !== 'demo') { nav = null; drawRoute(!mode); } };
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
