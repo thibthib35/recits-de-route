@@ -48,11 +48,19 @@ export const searchRadius = speed => Math.round(Math.max(1000, Math.min(10000, (
 const RICH = /château|abbaye|cathédrale|basilique|prieuré|chapelle|église|monastère|ruine|bataille|siège de|grotte|mégalith|dolmen|menhir|légende|fort|citadelle|rempart|tour |moulin|pont|phare|musée|manoir|palais|site archéologique|oppidum|village|commune|ville|cité|forêt|col |mont |île|lac|gorge|cascade|volcan|mine/i;
 const DULL = /^(liste|canton|arrondissement|communauté (de communes|d'agglomération)|élections?|ligne |autoroute|route (nationale|départementale)|gare|aire urbaine|unité urbaine|circonscription|lycée|collège|école|stade|championnat|réseau)|entreprise|club (sportif|de)|homonymie/i;
 
-export function score(place, pos, heading, radius) {
+// Thème d'un lieu : symbole sur la carte, tampon et goûts
+export function kind(p) {
+  const t = `${p.title} ${p.description || ''}`;
+  return /château|fort|citadelle|rempart|manoir|palais|tour /i.test(t) ? 'castle' : /église|abbaye|cathédrale|basilique|chapelle|prieuré|monastère/i.test(t) ? 'church'
+    : /lac|rivière|fleuve|cascade|pont|île|phare|affluent/i.test(t) ? 'water' : /forêt|parc|jardin|mont |col |gorge|volcan|grotte/i.test(t) ? 'tree' : /commune|ville|village|quartier/i.test(t) ? 'town' : 'star';
+}
+// `taste` : { thème: -4 à 4 }, appris avec « J'aime » et « Pas pour moi »
+export function score(place, pos, heading, radius, taste = {}) {
   const d = distance(pos, place);
   if (d > radius) return -Infinity;
   const text = `${place.title} ${place.description || ''}`;
   let s = Math.log2(1 + (place.length || 0) / 1000) - 3 * d / radius;
+  s += (taste[kind(place)] || 0) * .8;
   if (RICH.test(text)) s += 2;
   if (DULL.test(place.title) || DULL.test(place.description || '')) s -= 5;
   if (heading != null && d > 150) {
@@ -61,11 +69,11 @@ export function score(place, pos, heading, radius) {
   }
   return s;
 }
-export function pick(places, pos, heading, radius, heard) {
+export function pick(places, pos, heading, radius, heard, taste) {
   let best = null, top = 0;
   for (const p of places) {
     if (heard.has(p.id)) continue;
-    const s = score(p, pos, heading, radius);
+    const s = score(p, pos, heading, radius, taste);
     if (s > top) { top = s; best = p; }
   }
   return best;
@@ -165,4 +173,12 @@ export function anecdote(list) {
 export function brief(all) {
   const a = anecdote(all.slice(1)) || all[1];
   return [all[0], a, ...all.slice(1).filter(s => s !== a)].filter(Boolean);
+}
+
+// Vote sur un thème ; revoter pareil annule. Rend le vote retenu (1, -1 ou 0).
+export function vote(votes, taste, key, theme, v) {
+  const old = votes[key] || 0, now = old === v ? 0 : v;
+  if (now) votes[key] = now; else delete votes[key];
+  taste[theme] = Math.max(-4, Math.min(4, (taste[theme] || 0) + now - old));
+  return now;
 }

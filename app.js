@@ -1,5 +1,7 @@
-import { distance, along, searchRadius, pick, buildStory, brief, opening } from './core.js';
-import { streetsNear, knownName, knownKind, person, isPerson, overpassQuery, readOverpass } from './streets.js';
+import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote } from './core.js';
+import { BADGES, add, level, goal, announceBadge } from './collection.js';
+import { recall, nextQuestion, shuffle, spokenChoices } from './quiz.js';
+import { streetsNear, knownName, knownKind, streetQuestion, person, isPerson, overpassQuery, readOverpass } from './streets.js';
 import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav } from './siwis.js';
 import { pieces } from './voice/text.js';
@@ -18,9 +20,22 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', move: 'car', voice: '', ...load('prefs', {}) };
+const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', move: 'car', voice: '', ...load('prefs', {}) };
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
+const votes = load('votes', {}), taste = load('taste', {});
+let asked = load('asked', []);
+// Première ouverture avec la collection : on compte les lieux déjà dans le carnet
+let stats = load('stats', null) || log.reduce((n, e) => { const k = kind(e); n[k] = (n[k] || 0) + 1; return n; }, {});
+// Ajoute un point et rend la phrase à dire si un tampon est gagné
+function collect(id) {
+  const b = add(stats, id); save('stats', stats);
+  if (!b) return [];
+  toast(b.level === 1 ? `Nouveau tampon : ${b.name}` : `${b.name}, niveau ${b.level}`);
+  return [announceBadge(b)];
+}
+let toastTimer;
+function toast(t) { const e = document.getElementById('toast'); e.textContent = t; e.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { e.hidden = true; }, 5000); }
 
 // ---------- État ----------
 let mode = null;                 // null | 'gps' | 'demo'
@@ -30,6 +45,7 @@ let current = null;              // { place, all, from }
 let paused = false, busy = false, quietUntil = 0, retryAt = 0;
 let net = null, netAt = null, netRetry = 0, netBusy = false;   // rues autour de nous
 let commune = '', streetQuiet = 0;
+let lastStreet = 0, sinceQuiz = 0; const trip = [];     // lieux racontés pendant ce trajet, pour les questions de mémoire
 const toldStreets = new Set(), toldPhrases = new Set();
 let run = 0;                     // change à chaque nouveau récit : annule les réponses en retard
 let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest = false;
@@ -38,9 +54,6 @@ let watchId = null, simTimer = null, lock = null;
 // home : accueil illustré ; plan : itinéraire prêt ; drive : en route
 const view = () => { document.body.dataset.view = mode ? 'drive' : dest ? 'plan' : 'home'; };
 const use = (svg, name, flip) => { svg.firstElementChild.setAttribute('href', `#i-${name}`); svg.style.transform = flip ? 'scaleX(-1)' : ''; };
-const kind = p => { const t = `${p.title} ${p.description || ''}`;
-  return /château|fort|citadelle|rempart|manoir|palais|tour /i.test(t) ? 'castle' : /église|abbaye|cathédrale|basilique|chapelle|prieuré|monastère/i.test(t) ? 'church'
-    : /lac|rivière|fleuve|cascade|pont|île|phare|affluent/i.test(t) ? 'water' : /forêt|parc|jardin|mont |col |gorge|volcan|grotte/i.test(t) ? 'tree' : /commune|ville|village|quartier/i.test(t) ? 'town' : 'star'; };
 const status = t => { $('status').textContent = t; };
 
 // ---------- Carte ----------
@@ -51,8 +64,10 @@ const dots = L.layerGroup().addTo(map);
 const line = L.polyline([], { color: '#2458e6', weight: 7, opacity: .9 }).addTo(map);
 const me = L.marker([0, 0], { icon: L.divIcon({ className: 'me', html: '<svg class="i"><use href="#i-me"/></svg>', iconSize: [40, 40] }), keyboard: false, zIndexOffset: 1000 });
 let follow = true;
+// Le bandeau couvre le haut de la carte : on place la position un peu plus bas que le centre
+const ahead = (p, z = map.getZoom()) => nav ? map.unproject(map.project(p, z).subtract([0, 55]), z) : p;
 map.on('dragstart', () => { follow = false; $('recenter').hidden = !pos; });
-$('recenter').onclick = () => { follow = true; $('recenter').hidden = true; if (pos) map.setView(pos, nav ? 16 : 14); };
+$('recenter').onclick = () => { follow = true; $('recenter').hidden = true; if (pos) map.setView(ahead(pos, nav ? 16 : 14), nav ? 16 : 14); };
 
 function drawPlaces() {
   dots.clearLayers();
@@ -137,7 +152,7 @@ function bookmark() {
 }
 const natural = () => siwis.state === 'ready' && prefs.voice === '';
 function quiet() { synth?.cancel(); player.onended = player.onerror = null; if (!unlocking) player.pause(); }
-function speak(queue, done) { queue = queue.flatMap(t => pieces(t)); Object.assign(speech, { queue, done, i: 0, now: null, mark: null }); if (!speech.urgent) sayNext(); }
+function speak(queue, done) { queue = queue.flatMap(t => typeof t === 'string' ? pieces(t) : t); Object.assign(speech, { queue, done, i: 0, now: null, mark: null }); if (!speech.urgent) sayNext(); }
 function guide(text, soft) {
   if (soft && speech.now?.kind === 'siwis' && player.duration - player.currentTime < 4) { speech.next = text; return; }
   bookmark(); speech.next = null; speech.urgent = text; speech.token++; quiet(); sayNext();
@@ -156,7 +171,12 @@ function sayNext() {
     if (speech.i >= speech.queue.length) { const f = speech.done; speech.done = null; f?.(); paint(); return; }
   }
   const text = urgent || speech.queue[speech.i];
-  if (!urgent) $('text').textContent = text;
+  if (typeof text === 'object') {      // { wait: ms } ou { run: fonction }, pour le quiz
+    text.run?.();
+    if (token !== speech.token) return;
+    setTimeout(() => { if (token === speech.token) { speech.i++; sayNext(); } }, text.wait || 0); return;
+  }
+  if (!urgent) $('text').textContent = (current?.asking || text).replace(/ ([:;?!»])/g, '\u00a0$1');
   const mark = !urgent && speech.mark?.text === text ? speech.mark : null;
   const go = () => {
     if (token !== speech.token) return;
@@ -166,7 +186,7 @@ function sayNext() {
   };
   if (natural()) {
     const speed = +prefs.rate, url = record(text, speed, true);
-    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 3).forEach(t => record(t, speed).catch(() => {}));
+    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 5).filter(t => typeof t === 'string').slice(0, 2).forEach(t => record(t, speed).catch(() => {}));
     // Si le calcul traîne, la voix du téléphone prend le relais : une consigne ne doit pas arriver en retard
     let over = false;
     const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go, mark); };
@@ -231,9 +251,13 @@ async function tell(place, hello) {
   try { all = buildStory(await article(place.id)); if (prefs.len === '2') all = brief(all); }
   catch (e) { if (id === run) { busy = false; offline(e); } return; }
   if (id !== run) return;
+  const fresh = !heard.has(place.id);
   busy = false; heard.add(place.id);
   if (all.length < 2) { status('Pas assez à raconter ici, je cherche plus loin.'); drawPlaces(); return; }
-  current = { place, all, from: +prefs.len };
+  const theme = kind(place);
+  current = { place, all, from: +prefs.len, key: 'p' + place.id, theme };
+  sinceQuiz++; if (all[1]) trip.push({ title: place.title, clue: all[1] });
+  const won = fresh ? [...collect(theme), ...(all.slice(0, current.from).some(t => /légende/i.test(t)) ? collect('legend') : [])] : [];
   log = [{ id: place.id, title: place.title, description: place.description, at: Date.now() }, ...log.filter(e => e.id !== place.id)].slice(0, 500);
   save('log', log);
   const intro = hello || opening(place, pos, pos.heading);
@@ -242,13 +266,65 @@ async function tell(place, hello) {
   badge(kind(place)); $('photo').hidden = !place.thumb; if (place.thumb) $('photo').src = place.thumb; else $('photo').removeAttribute('src');
   credit(place.id);
   drawPlaces();
-  startPart([intro, ...all.slice(0, current.from)]);
+  card(); startPart([intro, ...all.slice(0, current.from), ...won]);
 }
+// Votes pour un récit, réponses pour un quiz
+function card(quiz) {
+  $('choices').hidden = !quiz; $('votes').hidden = !!quiz;
+  const v = votes[current?.key] || 0;
+  $('like').setAttribute('aria-pressed', v > 0); $('nope').setAttribute('aria-pressed', v < 0);
+}
+function voted(v) {
+  if (!current?.key) return;
+  const now = vote(votes, taste, current.key, current.theme, v); save('votes', votes); save('taste', taste); card();
+  if (now < 0 && speech.done) { hush(); quietUntil = Date.now() + 5000; streetQuiet = Date.now() + 12000; if (paused) setPaused(false); }
+  status(now > 0 ? 'C’est noté, il y en aura d’autres comme ça.' : now < 0 ? 'C’est noté, il y en aura moins.' : 'Vote annulé.');
+}
+$('like').onclick = () => voted(1);
+$('nope').onclick = () => voted(-1);
+
+// ---------- Quiz ----------
+// Au volant ou au guidon, on répond à voix haute : pas de boutons à toucher
+const touchable = () => mode === 'demo' || prefs.move === 'foot' || prefs.quiz === 'passager' || (pos?.speed || 0) < 1;
+function ask(question, sub = 'Quiz') {
+  const good = question.choices[0], choices = shuffle(question.choices), tap = touchable();
+  let done = false;
+  current = { place: { id: null }, all: [], from: 0, quiz: true, street: true, asking: question.q };
+  const card0 = current;
+  sinceQuiz = 0;
+  asked = [...asked, question.id].slice(-60); save('asked', asked);
+  const reveal = () => { done = true; card0.asking = null; status('La réponse'); for (const b of $('choices').children) { b.disabled = true; b.classList.toggle('good', b.dataset.c === good); } };
+  const end = [`La réponse : ${good}.`, question.why].filter(Boolean);
+  $('choices').replaceChildren(...choices.map((c, i) => {
+    const b = document.createElement(tap ? 'button' : 'p'), n = document.createElement('b');
+    n.textContent = i + 1; b.append(n, c); b.dataset.c = c;
+    if (tap) b.onclick = () => {
+      if (done) return;
+      reveal(); if (paused) setPaused(false);
+      const right = c === good; if (!right) b.classList.add('bad');
+      const won = right ? collect('quiz') : [];
+      hush(); startPart([...(right ? ['Bravo !', question.why] : ['Raté !', ...end]).filter(Boolean), ...won]);
+    };
+    return b;
+  }));
+  $('story').hidden = false; $('title').textContent = sub; $('where').textContent = tap ? 'Touchez votre réponse' : 'Répondez à voix haute';
+  badge('quiz'); $('photo').hidden = true; credit(null); card(true); drawPlaces();
+  startPart([question.q, spokenChoices(choices), { wait: 6000 }, { run: reveal }, ...end]);
+}
+function quizNow() {
+  // Une fois sur deux, une question sur ce qu'on vient d'entendre
+  let q = trip.length >= 3 && Math.random() < .5 ? recall(trip.slice(-8)) : null;
+  if (q && asked.includes(q.id)) q = null;
+  if (!q && !(q = nextQuestion(asked))) { asked = []; q = nextQuestion(asked); }
+  ask(q);
+}
+$('askquiz').onclick = () => { if (!pos) return; run++; busy = false; hush(); if (paused) setPaused(false); quizNow(); };
+
 $('photo').onerror = () => { $('photo').hidden = true; };
 function badge(name) { use($('badge').firstElementChild, name); }
 function credit(id) { $('source').hidden = !id; if (id) $('source').href = `https://fr.wikipedia.org/?curid=${id}`; }
 function startPart(list) {
-  status('Récit en cours');
+  status(current.asking ? 'À vous de jouer' : current.quiz ? 'La réponse' : 'Récit en cours');
   $('more').disabled = current.from >= current.all.length;
   speak(list, () => {
     streetQuiet = Date.now() + 12000;
@@ -314,19 +390,24 @@ async function streetStory(s) {
   const kind = knownKind(s.name); return kind && { all: [kind] };
 }
 async function street() {
+  // Les noms de rues ne plaisent pas : un toutes les cinq minutes au plus
+  if ((taste.sign || 0) <= -2 && Date.now() - lastStreet < 300000) return false;
   if (prefs.rues !== 'oui' || !net || pos.speed > 20 || Date.now() < streetQuiet) return false;
   const s = streetsNear(pos, net.streets, Math.max(20, Math.min(35, pos.accuracy || 0))).find(s => !toldStreets.has(s.name + commune));
   if (!s) return false;
   const id = run, found = await streetStory(s);
   if (id !== run) return true;
   toldStreets.add(s.name + commune);
+  const riddle = prefs.quiz !== 'non' && sinceQuiz >= 2 && streetQuestion(s.name);
+  if (riddle && !toldPhrases.has(riddle.why)) { toldPhrases.add(riddle.why); collect('sign'); ask(riddle, s.name); return true; }
   if (!found || toldPhrases.has(found.all[0])) return false;   // la même blague ne sert qu'une fois
   toldPhrases.add(found.all[0]);
   const n = found.id ? (found.sure === false ? 3 : 2) : found.all.length;
-  current = { place: { id: null }, all: found.all, from: n, street: true };
+  current = { place: { id: null }, all: found.all, from: n, street: true, key: 'r' + s.name, theme: 'sign' };
+  sinceQuiz++; lastStreet = Date.now(); const won = collect('sign');
   $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = 'Le nom de la rue';
   badge('sign'); $('photo').hidden = true; credit(found.id); drawPlaces();
-  startPart([`${s.name}.`, ...found.all.slice(0, n)]);
+  card(); startPart([`${s.name}.`, ...found.all.slice(0, n), ...won]);
   return true;
 }
 async function newCommune() {
@@ -352,11 +433,12 @@ async function think() {
       catch (e) { if (id !== run) return; streetQuiet = Date.now() + Math.max(30, e.wait || 0) * 1000; }
     }
     if (id !== run || Date.now() < quietUntil || Date.now() < retryAt) return;
+    if (prefs.quiz !== 'non' && sinceQuiz >= 4) return quizNow();
     for (const radius of new Set([searchRadius(pos.speed), 10000])) {
       const stale = !fetchedAt || fetchedRadius < radius || distance(fetchedAt, pos) > fetchedRadius / 4 || Date.now() - fetchedTime > 3600e3;
       if (stale) await refreshPlaces(radius);
       if (id !== run) return;
-      const p = pick(places, pos, pos.heading, radius, heard);
+      const p = pick(places, pos, pos.heading, radius, heard, taste);
       if (p) { await tell(p); return; }
     }
     status('Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
@@ -370,7 +452,7 @@ function moved(p) {
   const first = !pos;
   pos = p; me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
   const tip = me.getElement()?.firstElementChild; if (tip && p.heading != null) tip.style.transform = `rotate(${p.heading}deg)`;
-  if (first) map.setView(p, nav ? 16 : 14); else if (follow) map.panTo(p);
+  if (first) map.setView(ahead(p, nav ? 16 : 14), nav ? 16 : 14); else if (follow) map.panTo(ahead(p));
   if (nav) navigate();
   if (first) think();
 }
@@ -446,7 +528,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
-  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); toldPhrases.clear(); anchor = null; quietUntil = retryAt = 0; follow = true;
+  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); toldPhrases.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true;
   openSound();
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : 'C’est parti.'); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
@@ -553,26 +635,40 @@ for (const m of document.querySelectorAll('#moves input')) {
 }
 $('grip').onclick = () => { const mini = document.body.classList.toggle('mini'); $('grip').setAttribute('aria-expanded', !mini); };
 $('silencerow').hidden = !IOS;
+function showTab(t) {
+  for (const k of ['stamps', 'places']) { $(k).hidden = k !== t; $('tab-' + k).setAttribute('aria-selected', k === t); }
+  $('wipe').hidden = t !== 'places' || !log.length;
+}
+$('tab-stamps').onclick = () => showTab('stamps'); $('tab-places').onclick = () => showTab('places');
+$('forget').onclick = () => { for (const o of [votes, taste]) for (const k in o) delete o[k]; save('votes', votes); save('taste', taste); card(current?.quiz); $('forget').textContent = 'C’est oublié'; setTimeout(() => { $('forget').textContent = 'Oublier mes goûts'; }, 2500); };
 $('openlog').onclick = $('openlog2').onclick = () => {
   const ol = document.querySelector('#log ol');
   ol.replaceChildren(...log.map(e => {
     const li = document.createElement('li'), a = document.createElement('a'), s = document.createElement('small');
     a.href = `https://fr.wikipedia.org/?curid=${e.id}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = e.title;
-    s.textContent = [e.description, new Date(e.at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })].filter(Boolean).join(' · ');
+    s.textContent = [votes['p' + e.id] > 0 ? '♥' : '', e.description, new Date(e.at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })].filter(Boolean).join(' · ');
     const ic = document.createElement('span'), d = document.createElement('div'); ic.innerHTML = '<svg class="i"><use/></svg>'; use(ic.firstElementChild, kind(e));
     d.append(a, s); li.append(ic, d); return li;
   }));
   $('count').textContent = log.length ? `${log.length} ${log.length > 1 ? 'lieux racontés' : 'lieu raconté'}` : 'Les lieux racontés s’inscriront ici, au fil de vos trajets.';
-  $('wipe').hidden = !log.length; $('wipe').textContent = 'Tout effacer'; $('wipe').dataset.sure = '';
-  $('log').showModal();
+  $('wipe').textContent = 'Effacer les lieux et les tampons'; $('wipe').dataset.sure = '';
+  $('stamps').replaceChildren(...BADGES.map((b, i) => {
+    const n = stats[b.id] || 0, l = level(b, n), g = goal(b, n), d = document.createElement('div');
+    d.className = 'stamp l' + l; d.innerHTML = '<span><svg class="i"><use/></svg></span><b></b><small></small><i><i></i></i>';
+    use(d.querySelector('svg'), b.icon); d.firstElementChild.style.rotate = [-6, 4, -3, 7, -5, 3, -7, 5, -2][i] + 'deg';
+    d.querySelector('b').textContent = b.name; d.querySelector('small').textContent = g ? `${n} sur ${g}` : `${n}, au complet`;
+    d.querySelector('i i').style.width = (g ? n / g * 100 : 100) + '%';
+    return d;
+  }));
+  showTab('stamps'); $('log').showModal();
 };
 $('wipe').onclick = () => {
   if (!$('wipe').dataset.sure) { $('wipe').dataset.sure = 1; $('wipe').textContent = 'Toucher encore pour tout effacer'; return; }
-  log = []; heard.clear(); save('log', log); $('log').close(); drawPlaces(); };
+  log = []; heard.clear(); stats = {}; save('log', log); save('stats', stats); $('log').close(); drawPlaces(); };
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
-for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'voice']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'voice']) {
   if (k !== 'voice') $(k).value = prefs[k];
   $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }

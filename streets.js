@@ -46,6 +46,24 @@ export const NAMES = [
   [/\b(rue|ruelle) basse\b|\b(rue|ruelle) haute\b/, "Une rue haute, une rue basse : avant le GPS, le relief suffisait pour indiquer le chemin."],
   [/\bpot de fer\b|\bchat qui\b|\blion d'or\b|\becu\b|\btrois rois\b/, "Ce nom vient probablement d'une enseigne. Avant les numéros, on se repérait aux dessins accrochés aux façades. Et le Lion d'or cachait souvent un jeu de mots : au lit, on dort."],
 ];
+// Questions liées aux noms : [motif, question, réponses (la bonne d'abord)]. L'explication est la phrase de NAMES.
+const QUESTIONS = [
+  [/\bfours?\b/, 'que venait-on faire ici ?', ['cuire son pain', 'forger des épées', 'se chauffer']],
+  [/\blavoirs?\b/, 'que faisait-on au lavoir, à part laver ?', ['bavarder', 'pêcher', 'abreuver les chevaux']],
+  [/\b(14|quatorze) juillet\b/, 'qu’a écrit Louis 16 dans son journal, ce jour-là, en 1789 ?', ['« Rien »', '« Quel vacarme »', '« Fuyons »']],
+  [/\b(11|onze) novembre( 1918)?\b/, 'où l’armistice de 1918 a-t-il été signé ?', ['dans un wagon', 'dans un château', 'sur un bateau']],
+  [/\bvictor hugo\b/, 'où Victor Hugo habitait-il, à la fin de sa vie ?', ['dans l’avenue Victor Hugo', 'dans une tour de Notre-Dame', 'à la Bastille']],
+  [/\b(louis )?pasteur\b/, 'quel talent caché avait Louis Pasteur ?', ['le dessin', 'le violon', 'l’escrime']],
+  [/\bgambetta\b/, 'comment Gambetta a-t-il quitté Paris assiégé, en 1870 ?', ['en ballon', 'par les égouts', 'déguisé en boulanger']],
+  [/\bcordeliers?\b/, 'qui étaient les Cordeliers ?', ['des moines', 'des fabricants de cordes', 'des marins']],
+  [/\bjacobins?\b/, 'avant la Révolution, qui étaient les Jacobins ?', ['des moines', 'des bouchers', 'des soldats']],
+  [/\bmoulins?\b/, 'quelle réputation avaient les meuniers ?', ['se servir dans les sacs', 'dormir le jour', 'chanter faux']],
+  [/\bbouche(rie|r)s?\b/, 'pourquoi ce nom de rue ?', ['les bouchers y étaient regroupés', 'une auberge s’appelait ainsi', 'on y logeait les gourmands']],
+];
+export function streetQuestion(name) {
+  const n = plain(name), q = QUESTIONS.find(([re]) => re.test(n)), why = q && knownName(name);
+  return why ? { id: 's' + q[1], q: `${name}. D’après vous, ${q[1]}`, choices: q[2], why } : null;
+}
 const KINDS = [
   [/^impasse/, "Impasse : on devrait dire cul-de-sac, mais Voltaire trouvait le mot si vulgaire qu'il a défendu « impasse »."],
   [/^boulevard/, "Le mot boulevard vient du néerlandais « bolwerk », le rempart. Beaucoup ont été tracés à la place des anciennes fortifications."],

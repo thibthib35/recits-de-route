@@ -1,6 +1,6 @@
 // Garde l'application (pas les cartes ni les récits) disponible sans réseau.
-const CACHE = 'recits-v6';
-const FILES = ['./', 'style.css', 'app.js', 'core.js', 'streets.js', 'demo.js', 'nav.js', 'siwis.js', 'voice/text.js', 'voice/worker.js', 'voice/ort.wasm.min.mjs', 'voice/ort-wasm-simd-threaded.mjs', 'voice/piper_phonemize.js', 'icon.svg', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
+const CACHE = 'recits-v7';
+const FILES = ['./', 'style.css', 'app.js', 'core.js', 'streets.js', 'demo.js', 'nav.js', 'siwis.js', 'quiz.js', 'collection.js', 'voice/text.js', 'voice/worker.js', 'voice/ort.wasm.min.mjs', 'voice/ort-wasm-simd-threaded.mjs', 'voice/piper_phonemize.js', 'icon.svg', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
   'vendor/figtree.woff2'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('recits-') && n !== CACHE).map(n => caches.delete(n))))));
