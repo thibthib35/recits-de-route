@@ -1,7 +1,7 @@
 import { distance, along, searchRadius, pick, buildStory, brief, opening } from './core.js';
 import { streetsNear, knownName, knownKind, person, isPerson, overpassQuery, readOverpass } from './streets.js';
 import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
-import { siwis, installed, risky, loadSiwis, prepare as record, forget, wav } from './siwis.js';
+import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav } from './siwis.js';
 import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
 
@@ -119,12 +119,22 @@ function openSound() {
 }
 
 // Une phrase à la fois : Chrome coupe les longs textes, et la pause native ne marche pas sur Android.
-// Les consignes de route passent devant le récit, même en pause ; la phrase coupée est ensuite redite.
-const speech = { queue: [], i: 0, token: 0, live: null, done: null, urgent: null };
+// Les consignes de route passent devant le récit, même en pause ; le récit reprend ensuite là où il s'était arrêté.
+const speech = { queue: [], i: 0, token: 0, live: null, done: null, urgent: null,
+  next: null,    // annonce lointaine qui attend la fin de la phrase
+  now: null,     // phrase de récit en train d'être dite : { text, kind, at() }
+  mark: null };  // où reprendre une phrase coupée : { text, kind, at }
+function bookmark() {
+  const n = speech.now; speech.now = null;
+  if (n) speech.mark = { text: n.text, kind: n.kind, at: n.at() };
+}
 const natural = () => siwis.state === 'ready' && prefs.voice === '';
 function quiet() { synth?.cancel(); player.onended = player.onerror = null; if (!unlocking) player.pause(); }
-function speak(queue, done) { queue = queue.flatMap(t => pieces(t)); Object.assign(speech, { queue, done, i: 0 }); if (!speech.urgent) sayNext(); }
-function guide(text) { speech.urgent = text; speech.token++; quiet(); sayNext(); }
+function speak(queue, done) { queue = queue.flatMap(t => pieces(t)); Object.assign(speech, { queue, done, i: 0, now: null, mark: null }); if (!speech.urgent) sayNext(); }
+function guide(text, soft) {
+  if (soft && speech.now?.kind === 'siwis' && player.duration - player.currentTime < 4) { speech.next = text; return; }
+  bookmark(); speech.next = null; speech.urgent = text; speech.token++; quiet(); sayNext();
+}
 function sayNext() {
   const token = ++speech.token, urgent = speech.urgent;
   if (!urgent) {
@@ -133,9 +143,11 @@ function sayNext() {
   }
   const text = urgent || speech.queue[speech.i];
   if (!urgent) $('text').textContent = text;
+  const mark = !urgent && speech.mark?.text === text ? speech.mark : null;
   const go = () => {
     if (token !== speech.token) return;
-    if (urgent) speech.urgent = null; else speech.i++;
+    if (urgent) speech.urgent = null; else { speech.i++; speech.now = speech.mark = null; }
+    if (speech.next) { speech.urgent = speech.next; speech.next = null; }
     sayNext();
   };
   if (natural()) {
@@ -143,25 +155,32 @@ function sayNext() {
     if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 3).forEach(t => record(t, speed).catch(() => {}));
     // Si le calcul traîne, la voix du téléphone prend le relais : une consigne ne doit pas arriver en retard
     let over = false;
-    const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go); };
+    const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go, mark); };
     const late = setTimeout(relay, urgent ? 2500 : 12000);
     url.then(u => {
       if (over || token !== speech.token) return clearTimeout(late);
-      clearTimeout(late); player.src = u; player.onended = go; player.onerror = relay;
+      clearTimeout(late);
+      const part = after(u, mark?.kind === 'siwis' ? mark.at : 0);
+      if (!urgent) speech.now = { text, kind: 'siwis', at: () => part.from + player.currentTime };
+      player.src = part.url; player.onended = go; player.onerror = relay;
       player.play().catch(relay);
     }, relay);
     return;
   }
-  saySystem(text, urgent, token, go);
+  saySystem(text, urgent, token, go, mark);
 }
-function saySystem(text, urgent, token, go) {
+function saySystem(text, urgent, token, go, mark) {
+  const start = mark?.kind === 'sys' ? mark.at : 0;
+  let char = start;
+  if (!urgent) speech.now = { text, kind: 'sys', at: () => char };
   // Secours si le moteur vocal est muet ou n'annonce jamais la fin
   const limit = setTimeout(() => { if (token === speech.token) { synth?.cancel(); go(); } }, synth ? 8000 + text.length * 160 : 1500 + text.length * 65);
   if (!synth) return;
-  const u = speech.live = new SpeechSynthesisUtterance(text);   // référence gardée, sinon « end » peut se perdre
+  const u = speech.live = new SpeechSynthesisUtterance(text.slice(start));   // référence gardée, sinon « end » peut se perdre
   u.lang = 'fr-FR'; u.rate = +prefs.rate;
   const v = voices.find(v => v.voiceURI === prefs.voice);
   if (v) u.voice = v;
+  u.onboundary = e => { if (token === speech.token) char = start + e.charIndex; };
   u.onend = () => { clearTimeout(limit); go(); };
   u.onerror = e => {
     clearTimeout(limit);
@@ -174,13 +193,14 @@ function saySystem(text, urgent, token, go) {
 }
 // Fait taire le récit, jamais une consigne en cours
 function hush() {
-  speech.done = null; speech.queue = []; speech.i = 0; forget();
+  speech.done = null; speech.queue = []; speech.i = 0; speech.now = speech.mark = null; forget();
   if (!speech.urgent) { speech.token++; quiet(); }
+  if (speech.next) guide(speech.next);
 }
 function setPaused(p) {
   paused = p;
   $('pause').textContent = p ? 'Reprendre' : 'Pause';
-  if (p) { if (!speech.urgent) { speech.token++; quiet(); } status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
+  if (p) { if (!speech.urgent) { bookmark(); speech.token++; quiet(); } if (speech.next) guide(speech.next); status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
   else { status(current ? 'Récit en cours' : 'À l’écoute du paysage…'); if (speech.done && !speech.urgent) sayNext(); }
 }
 
@@ -361,7 +381,7 @@ function navigate() {
   const arrival = new Date(Date.now() + secs * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   if (s) banner(arrow(s), km(Math.max(0, s.at - nav.m)), s.text[0].toUpperCase() + s.text.slice(1), `Reste ${km(left)}, ${hm(secs)}. Arrivée à ${arrival}`);
   const t = announce(nav, pos.speed);
-  if (t) guide(t);
+  if (t) guide(t, nextStep(nav)?.said === 1);
   else if (natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
 }
 function endNav() {
@@ -422,7 +442,7 @@ function start(kind) {
   keepAwake();
 }
 function stop() {
-  run++; speech.urgent = null; hush(); $('search').hidden = false; if (demoDest) endNav(); mode = null; current = null; busy = false; paused = false;
+  run++; speech.urgent = speech.next = null; hush(); $('search').hidden = false; if (demoDest) endNav(); mode = null; current = null; busy = false; paused = false;
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; clearInterval(simTimer); lock?.release(); lock = null;
   openSound(); me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();

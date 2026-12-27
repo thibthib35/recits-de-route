@@ -4,7 +4,7 @@ const get = k => { try { return localStorage.getItem(k); } catch { return null; 
 const set = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* navigation privée */ } };
 
 let worker = null, busy = null, seq = 0;
-const waiting = [], cache = new Map();
+const waiting = [], cache = new Map(), sounds = new Map();
 export const siwis = { state: 'off', progress: 0, onchange: () => {} };   // off | loading | ready | failed
 export const installed = () => get('siwis') === '1';
 // Si deux chargements de suite ont fait planter la page (mémoire), on ne recommence pas tout seul
@@ -22,7 +22,11 @@ export function loadSiwis() {
     if (d.ready) { set('siwis', '1'); set('siwisTry', null); return change('ready'); }
     if (!busy) return d.error && fail();
     const j = busy; busy = null;
-    d.error ? j.no(new Error(d.error)) : j.ok(URL.createObjectURL(new Blob([wav(d.pcm, RATE)], { type: 'audio/wav' })));
+    if (d.error) j.no(new Error(d.error));
+    else {
+      const url = URL.createObjectURL(new Blob([wav(d.pcm, RATE)], { type: 'audio/wav' }));
+      sounds.set(url, { pcm: d.pcm, gaps: pauses(d.pcm, RATE) }); j.ok(url);
+    }
     pump();
   };
   worker.postMessage({ load: true }); change('loading');
@@ -41,7 +45,7 @@ export function prepare(text, speed, now) {
   url.catch(() => cache.delete(key));
   cache.set(key, { job, url });
   now ? waiting.unshift(job) : waiting.push(job);
-  while (cache.size > 24) { const [k, old] = cache.entries().next().value; cache.delete(k); const i = waiting.indexOf(old.job); if (i >= 0) { waiting.splice(i, 1); old.job.no(new Error('abandon')); } else old.url.then(URL.revokeObjectURL, () => {}); }
+  while (cache.size > 24) { const [k, old] = cache.entries().next().value; cache.delete(k); const i = waiting.indexOf(old.job); if (i >= 0) { waiting.splice(i, 1); old.job.no(new Error('abandon')); } else old.url.then(u => { sounds.delete(u); URL.revokeObjectURL(u); }, () => {}); }
   pump(); return url;
 }
 // Un nouveau récit rend inutiles les phrases pas encore calculées
@@ -57,4 +61,27 @@ export function wav(pcm, rate, tail = .18) {
   v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
   for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i] * gain)) * 32767, true);
   return v.buffer;
+}
+
+// Instants (en secondes) où la voix marque une petite pause : on peut y reprendre sans couper un mot
+export function pauses(pcm, rate) {
+  const step = Math.round(rate * .01), out = []; let peak = 0, quiet = 0;
+  for (const x of pcm) peak = Math.max(peak, Math.abs(x));
+  for (let i = 0; i + step <= pcm.length; i += step) {
+    let m = 0; for (let k = i; k < i + step; k++) m = Math.max(m, Math.abs(pcm[k]));
+    if (m < peak * .04) quiet++;
+    else { if (quiet >= 5 && i > quiet * step) out.push(Math.max(0, i / rate - .04)); quiet = 0; }
+  }
+  return out;
+}
+// Où reprendre après une coupure à l'instant t : la dernière pause, sinon une seconde plus tôt
+export function resumePoint(gaps, t) {
+  const g = gaps.filter(x => x <= t - .15).at(-1);
+  return g != null && t - g < 4 ? g : Math.max(0, t - 1);
+}
+// Suite d'une phrase déjà calculée, à partir de l'instant t
+export function after(url, t) {
+  const s = sounds.get(url); if (!s || t <= 0) return { url, from: 0 };
+  const from = resumePoint(s.gaps, t);
+  return { url: URL.createObjectURL(new Blob([wav(s.pcm.subarray(Math.floor(from * RATE)), RATE)], { type: 'audio/wav' })), from };
 }
