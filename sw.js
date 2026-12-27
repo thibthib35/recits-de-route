@@ -1,5 +1,5 @@
 // Garde l'application (pas les cartes ni les récits) disponible sans réseau.
-const CACHE = 'recits-v2';
+const CACHE = 'recits-v3';
 const FILES = ['./', 'style.css', 'app.js', 'core.js', 'streets.js', 'demo.js', 'nav.js', 'icon.svg', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
   'vendor/overpass-latin-400-normal.woff2', 'vendor/overpass-latin-700-normal.woff2'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });

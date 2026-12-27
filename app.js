@@ -16,7 +16,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', move: 'car', voice: '', ...load('prefs', {}) };
+const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', move: 'car', voice: '', ...load('prefs', {}) };
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
 
@@ -93,6 +93,26 @@ function loadVoices() {
   $('voice').value = voices.some(v => v.voiceURI === prefs.voice) ? prefs.voice : '';
 }
 if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
+
+// iPhone : le mode silencieux coupe la voix des pages web. On se déclare lecteur audio, et une piste
+// muette en boucle garde cette session ouverte. À appeler pendant un toucher.
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+let mute = null;
+function openSound() {
+  if (!IOS) return;
+  const on = prefs.silence === 'oui' && !!mode;
+  try { if (navigator.audioSession) navigator.audioSession.type = on ? 'playback' : 'auto'; } catch { /* ancien iOS */ }
+  if (!on) { mute?.pause(); return; }
+  if (!mute) {
+    const n = 8000, b = new Uint8Array(44 + n).fill(128), v = new DataView(b.buffer);   // WAV, 1 s de silence
+    b.set(new TextEncoder().encode('RIFF'), 0); v.setUint32(4, 36 + n, true); b.set(new TextEncoder().encode('WAVEfmt '), 8);
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, n, true);
+    v.setUint32(28, n, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    b.set(new TextEncoder().encode('data'), 36); v.setUint32(40, n, true);
+    mute = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); mute.loop = true;
+  }
+  mute.play().catch(() => {});
+}
 
 // Une phrase à la fois : Chrome coupe les longs textes, et la pause native ne marche pas sur Android.
 // Les consignes de route passent devant le récit, même en pause ; la phrase coupée est ensuite redite.
@@ -187,7 +207,7 @@ $('next').onclick = () => {
   run++; busy = false; hush(); if (paused) setPaused(false);
   quietUntil = 0; retryAt = 0; status('Je cherche un autre lieu…'); think();
 };
-$('pause').onclick = () => setPaused(!paused);
+$('pause').onclick = () => { openSound(); setPaused(!paused); };
 
 function offline(e) {
   const wait = Math.min(300, Math.max(20, e?.wait || 0));
@@ -356,11 +376,12 @@ function simulate(path, kmh = 30) {
 async function keepAwake() {
   try { if (mode && document.visibilityState === 'visible') lock = await navigator.wakeLock?.request('screen'); } catch { /* batterie faible */ }
 }
-document.addEventListener('visibilitychange', keepAwake);
+document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && document.visibilityState === 'visible') openSound(); });
 
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
   mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); toldPhrases.clear(); anchor = null; quietUntil = retryAt = 0; follow = true;
+  openSound();
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance('C’est parti.'); u.lang = 'fr-FR'; synth.speak(u); }
   $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
@@ -379,7 +400,7 @@ function stop() {
   run++; speech.urgent = null; hush(); $('search').hidden = false; if (demoDest) endNav(); mode = null; current = null; busy = false; paused = false;
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; clearInterval(simTimer); lock?.release(); lock = null;
-  me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
+  openSound(); me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
   if (!nav) line.setLatLngs([]);
   $('recenter').hidden = true; $('player').hidden = true; $('welcome').hidden = false;
 }
@@ -445,6 +466,7 @@ async function drawRoute(fit) {
 $('clear').onclick = () => { endNav(); if (mode === 'demo') { clearInterval(simTimer); pos.speed = 0; } };
 
 // ---------- Carnet et réglages ----------
+$('silencerow').hidden = !IOS;
 $('openlog').onclick = () => {
   const ol = document.querySelector('#log ol');
   ol.replaceChildren(...log.map(e => {
@@ -459,9 +481,9 @@ $('openlog').onclick = () => {
 $('wipe').onclick = () => { log = []; heard.clear(); save('log', log); $('log').close(); drawPlaces(); };
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
-for (const k of ['len', 'gap', 'rate', 'rues', 'move', 'voice']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'move', 'silence', 'voice']) {
   if (k !== 'voice') $(k).value = prefs[k];
-  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'move' && dest && mode !== 'demo') { nav = null; drawRoute(!mode); } };
+  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'move' && dest && mode !== 'demo') { nav = null; drawRoute(!mode); } };
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
