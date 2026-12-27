@@ -18,7 +18,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', move: 'car', voice: '', ...load('prefs', {}) };
+const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', move: 'car', voice: '', ...load('prefs', {}) };
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
 
@@ -35,6 +35,12 @@ let run = 0;                     // change à chaque nouveau récit : annule les
 let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest = false;
 let watchId = null, simTimer = null, lock = null;
 
+// home : accueil illustré ; plan : itinéraire prêt ; drive : en route
+const view = () => { document.body.dataset.view = mode ? 'drive' : dest ? 'plan' : 'home'; };
+const use = (svg, name, flip) => { svg.firstElementChild.setAttribute('href', `#i-${name}`); svg.style.transform = flip ? 'scaleX(-1)' : ''; };
+const kind = p => { const t = `${p.title} ${p.description || ''}`;
+  return /château|fort|citadelle|rempart|manoir|palais|tour /i.test(t) ? 'castle' : /église|abbaye|cathédrale|basilique|chapelle|prieuré|monastère/i.test(t) ? 'church'
+    : /lac|rivière|fleuve|cascade|pont|île|phare|affluent/i.test(t) ? 'water' : /forêt|parc|jardin|mont |col |gorge|volcan|grotte/i.test(t) ? 'tree' : /commune|ville|village|quartier/i.test(t) ? 'town' : 'star'; };
 const status = t => { $('status').textContent = t; };
 
 // ---------- Carte ----------
@@ -42,8 +48,8 @@ const map = L.map('map', { zoomControl: false }).setView([46.8, 2.4], 6);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© contributeurs OpenStreetMap' }).addTo(map);
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const dots = L.layerGroup().addTo(map);
-const line = L.polyline([], { color: '#0b4ea2', weight: 6, opacity: .8 }).addTo(map);
-const me = L.marker([0, 0], { icon: L.divIcon({ className: 'me', iconSize: [24, 24] }), keyboard: false, zIndexOffset: 1000 });
+const line = L.polyline([], { color: '#2458e6', weight: 7, opacity: .9 }).addTo(map);
+const me = L.marker([0, 0], { icon: L.divIcon({ className: 'me', html: '<svg class="i"><use href="#i-me"/></svg>', iconSize: [40, 40] }), keyboard: false, zIndexOffset: 1000 });
 let follow = true;
 map.on('dragstart', () => { follow = false; $('recenter').hidden = !pos; });
 $('recenter').onclick = () => { follow = true; $('recenter').hidden = true; if (pos) map.setView(pos, nav ? 16 : 14); };
@@ -54,8 +60,9 @@ function drawPlaces() {
     const on = current?.place.id === p.id;
     const label = document.createElement('span');
     label.textContent = p.title;     // jamais de HTML venu de l'extérieur
-    L.circleMarker(p, { radius: on ? 13 : 9, color: '#fff', weight: 2, fillColor: heard.has(p.id) && !on ? '#a08c7e' : '#6a3a1c', fillOpacity: 1 })
-      .bindTooltip(label).on('click', () => mode && tell(p)).addTo(dots);
+    const icon = L.divIcon({ className: `pin${on ? ' on' : heard.has(p.id) ? ' old' : ''}`, html: `<svg class="i"><use href="#i-${kind(p)}"/></svg>`, iconSize: on ? [46, 46] : [34, 34] });
+    L.marker(p, { icon, title: p.title, alt: p.title, zIndexOffset: on ? 500 : 0 })
+      .bindTooltip(label, { direction: 'top', offset: [0, -16] }).on('click', () => mode && tell(p)).addTo(dots);
   }
 }
 
@@ -72,7 +79,7 @@ const toPlace = p => p.coordinates?.[0] && {
   id: p.pageid, title: p.title, lat: p.coordinates[0].lat, lon: p.coordinates[0].lon,
   description: p.description || '', length: p.length || 0, thumb: p.thumbnail?.source || '',
 };
-const PROPS = { prop: 'coordinates|description|info|pageimages', piprop: 'thumbnail', pithumbsize: 240, pilimit: 50, colimit: 50 };
+const PROPS = { prop: 'coordinates|description|info|pageimages', piprop: 'thumbnail', pithumbsize: 320, pilimit: 50, colimit: 50 };
 
 async function refreshPlaces(radius) {
   const here = { ...pos };
@@ -135,11 +142,18 @@ function guide(text, soft) {
   if (soft && speech.now?.kind === 'siwis' && player.duration - player.currentTime < 4) { speech.next = text; return; }
   bookmark(); speech.next = null; speech.urgent = text; speech.token++; quiet(); sayNext();
 }
+// Barre d'avancement et animation du lecteur
+function paint() {
+  document.body.classList.toggle('speaking', !!(speech.urgent || (speech.done && !paused)));
+  const n = speech.done ? speech.queue.length : 0;
+  $('steps').replaceChildren(...Array.from({ length: n }, (_, i) => { const e = document.createElement('i'); e.className = i < speech.i ? 'past' : i === speech.i ? 'now' : ''; return e; }));
+}
 function sayNext() {
+  paint();
   const token = ++speech.token, urgent = speech.urgent;
   if (!urgent) {
     if (paused) return;
-    if (speech.i >= speech.queue.length) { const f = speech.done; speech.done = null; f?.(); return; }
+    if (speech.i >= speech.queue.length) { const f = speech.done; speech.done = null; f?.(); paint(); return; }
   }
   const text = urgent || speech.queue[speech.i];
   if (!urgent) $('text').textContent = text;
@@ -186,7 +200,7 @@ function saySystem(text, urgent, token, go, mark) {
     clearTimeout(limit);
     if (token !== speech.token) return;
     if (urgent) return go();
-    if (e.error === 'not-allowed') { setPaused(true); status('Le téléphone a bloqué la voix. Touchez « Reprendre ».'); }
+    if (e.error === 'not-allowed') { setPaused(true); status('Le téléphone a bloqué la voix. Touchez le bouton lecture.'); }
     else setTimeout(go, 1500 + text.length * 65);   // le texte reste lisible à l'écran
   };
   synth.speak(u);
@@ -196,12 +210,14 @@ function hush() {
   speech.done = null; speech.queue = []; speech.i = 0; speech.now = speech.mark = null; forget();
   if (!speech.urgent) { speech.token++; quiet(); }
   if (speech.next) guide(speech.next);
+  paint();
 }
 function setPaused(p) {
   paused = p;
-  $('pause').textContent = p ? 'Reprendre' : 'Pause';
+  $('pause').setAttribute('aria-label', p ? 'Reprendre' : 'Pause'); $('pause').classList.toggle('off', p);
   if (p) { if (!speech.urgent) { bookmark(); speech.token++; quiet(); } if (speech.next) guide(speech.next); status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
   else { status(current ? 'Récit en cours' : 'À l’écoute du paysage…'); if (speech.done && !speech.urgent) sayNext(); }
+  paint();
 }
 
 // ---------- Récit ----------
@@ -223,11 +239,13 @@ async function tell(place, hello) {
   const intro = hello || opening(place, pos, pos.heading);
   $('story').hidden = false; $('title').textContent = place.title;
   $('where').textContent = hello ? 'Vous êtes ici' : intro.split(' : ')[0];
-  $('photo').hidden = !place.thumb; if (place.thumb) $('photo').src = place.thumb; else $('photo').removeAttribute('src');
+  badge(kind(place)); $('photo').hidden = !place.thumb; if (place.thumb) $('photo').src = place.thumb; else $('photo').removeAttribute('src');
   credit(place.id);
   drawPlaces();
   startPart([intro, ...all.slice(0, current.from)]);
 }
+$('photo').onerror = () => { $('photo').hidden = true; };
+function badge(name) { use($('badge').firstElementChild, name); }
 function credit(id) { $('source').hidden = !id; if (id) $('source').href = `https://fr.wikipedia.org/?curid=${id}`; }
 function startPart(list) {
   status('Récit en cours');
@@ -307,7 +325,7 @@ async function street() {
   const n = found.id ? (found.sure === false ? 3 : 2) : found.all.length;
   current = { place: { id: null }, all: found.all, from: n, street: true };
   $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = 'Le nom de la rue';
-  $('photo').hidden = true; credit(found.id); drawPlaces();
+  badge('sign'); $('photo').hidden = true; credit(found.id); drawPlaces();
   startPart([`${s.name}.`, ...found.all.slice(0, n)]);
   return true;
 }
@@ -351,6 +369,7 @@ setInterval(think, 3000);
 function moved(p) {
   const first = !pos;
   pos = p; me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
+  const tip = me.getElement()?.firstElementChild; if (tip && p.heading != null) tip.style.transform = `rotate(${p.heading}deg)`;
   if (first) map.setView(p, nav ? 16 : 14); else if (follow) map.panTo(p);
   if (nav) navigate();
   if (first) think();
@@ -359,9 +378,11 @@ const km = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixe
 
 // ---------- Guidage ----------
 const hm = s => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+const SIGNS = { '←': ['turn', 1], '→': ['turn'], '↖': ['slight', 1], '↗': ['slight'], '↙': ['sharp', 1], '↘': ['sharp'], '↶': ['uturn'], '↑': ['straight'], '↻': ['round'], '⚑': ['flag'], '…': ['wait'], '!': ['alert'], '↺': ['redo'] };
 function banner(sign, big, text, small) {
-  $('trip').hidden = false;
-  for (const [id, t] of [['sign', sign], ['dist', big], ['turn', text], ['left', small]]) $(id).textContent = t;
+  $('trip').hidden = false; view();
+  const [name, flip] = SIGNS[sign] || SIGNS['↑']; use($('sign'), 't-' + name, flip);
+  for (const [id, t] of [['dist', big], ['turn', text], ['left', small]]) $(id).textContent = t;
 }
 function navigate() {
   progress(nav, pos);
@@ -386,7 +407,7 @@ function navigate() {
 }
 function endNav() {
   nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]);
-  $('trip').hidden = true; $('search').hidden = false;
+  $('trip').hidden = true; $('search').hidden = false; view();
 }
 
 let anchor = null;
@@ -404,7 +425,7 @@ function gpsError(e) {
   if (e.code === 1) { stop(); fail('L’accès à la position est refusé. Autorisez-le pour ce site dans les réglages du téléphone, puis relancez.'); }
   else status('Signal GPS perdu, j’attends qu’il revienne…');
 }
-const fail = t => { document.querySelector('#welcome .small').textContent = t; };
+const fail = t => { $('notice').textContent = t; $('notice').hidden = false; };
 
 function simulate(path, kmh = 30) {
   clearInterval(simTimer);
@@ -429,7 +450,7 @@ function start(kind) {
   openSound();
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : 'C’est parti.'); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
-  $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
+  $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
   setPaused(false); if (natural()) guide('C’est parti.'); $('search').hidden = !!nav;
   if (nav) { nav.m = 0; nav.steps.forEach(x => { x.said = 0; }); map.setZoom(16); }
   if (kind === 'gps') {
@@ -447,7 +468,7 @@ function stop() {
   watchId = null; clearInterval(simTimer); lock?.release(); lock = null;
   openSound(); me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
   if (!nav) line.setLatLngs([]);
-  $('recenter').hidden = true; $('player').hidden = true; $('welcome').hidden = false;
+  $('recenter').hidden = true; $('player').hidden = true; $('welcome').hidden = false; view();
 }
 $('go').onclick = () => start('gps');
 $('demo').onclick = () => start('demo');
@@ -515,10 +536,10 @@ $('clear').onclick = () => { endNav(); if (mode === 'demo') { clearInterval(simT
 function siwisUI() {
   const box = $('siwis'), b = $('getsiwis'), t = $('siwistext');
   box.hidden = prefs.voice !== '' || siwis.state === 'ready' || (siwis.state === 'off' && installed() && !risky());
-  b.hidden = siwis.state === 'loading';
+  b.hidden = siwis.state === 'loading'; $('siwisbar').style.width = siwis.state === 'loading' ? siwis.progress + '%' : 0;
   t.textContent = siwis.state === 'loading' ? (siwis.progress < 100 ? `Voix Siwis : ${siwis.progress} %. Gardez l’application ouverte.` : 'Voix Siwis : préparation…')
     : siwis.state === 'failed' ? 'La voix Siwis n’a pas pu s’installer. La voix du téléphone la remplace.'
-    : 'Voix naturelle Siwis : 45 Mo, une seule fois, en wifi si possible.';
+    : 'Une voix plus naturelle. 45 Mo, en wifi si possible.';
   b.textContent = siwis.state === 'failed' ? 'Réessayer' : 'Installer';
 }
 siwis.onchange = siwisUI;
@@ -526,24 +547,34 @@ $('getsiwis').onclick = () => { navigator.storage?.persist?.().catch(() => {}); 
 siwisUI();
 if (installed() && prefs.voice === '' && !risky()) loadSiwis();
 
+for (const m of document.querySelectorAll('#moves input')) {
+  m.checked = m.value === prefs.move;
+  m.onchange = () => { prefs.move = m.value; save('prefs', prefs); if (dest && !mode) { nav = null; drawRoute(true); } };
+}
+$('grip').onclick = () => { const mini = document.body.classList.toggle('mini'); $('grip').setAttribute('aria-expanded', !mini); };
 $('silencerow').hidden = !IOS;
-$('openlog').onclick = () => {
+$('openlog').onclick = $('openlog2').onclick = () => {
   const ol = document.querySelector('#log ol');
   ol.replaceChildren(...log.map(e => {
     const li = document.createElement('li'), a = document.createElement('a'), s = document.createElement('small');
     a.href = `https://fr.wikipedia.org/?curid=${e.id}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = e.title;
     s.textContent = [e.description, new Date(e.at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })].filter(Boolean).join(' · ');
-    li.append(a, s); return li;
+    const ic = document.createElement('span'), d = document.createElement('div'); ic.innerHTML = '<svg class="i"><use/></svg>'; use(ic.firstElementChild, kind(e));
+    d.append(a, s); li.append(ic, d); return li;
   }));
-  if (!log.length) ol.textContent = 'Les lieux racontés s’inscriront ici.';
+  $('count').textContent = log.length ? `${log.length} ${log.length > 1 ? 'lieux racontés' : 'lieu raconté'}` : 'Les lieux racontés s’inscriront ici, au fil de vos trajets.';
+  $('wipe').hidden = !log.length; $('wipe').textContent = 'Tout effacer'; $('wipe').dataset.sure = '';
   $('log').showModal();
 };
-$('wipe').onclick = () => { log = []; heard.clear(); save('log', log); $('log').close(); drawPlaces(); };
+$('wipe').onclick = () => {
+  if (!$('wipe').dataset.sure) { $('wipe').dataset.sure = 1; $('wipe').textContent = 'Toucher encore pour tout effacer'; return; }
+  log = []; heard.clear(); save('log', log); $('log').close(); drawPlaces(); };
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
+document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
-for (const k of ['len', 'gap', 'rate', 'rues', 'move', 'silence', 'voice']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'voice']) {
   if (k !== 'voice') $(k).value = prefs[k];
-  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'move' && dest && mode !== 'demo') { nav = null; drawRoute(!mode); } };
+  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
