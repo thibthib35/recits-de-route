@@ -61,6 +61,16 @@ export const nextStep = nav => nav.steps.find(s => s.at > nav.m - 5 && s.said < 
 const spoken = m => m >= 950 ? `${(Math.round(m / 100) / 10).toString().replace('.', ',')} kilomètre${m >= 1950 ? 's' : ''}` : `${Math.max(50, Math.round(m / 50) * 50)} mètres`;
 const cap = s => s[0].toUpperCase() + s.slice(1) + '.';
 
+function nearText(nav, i, speed) {
+  const s = nav.steps[i], then = nav.steps[i + 1];
+  return cap(then && s.type !== 'arrive' && then.at - s.at < Math.max(40, speed * 6) ? `${s.text}, puis ${then.text}` : s.text);
+}
+// Prochaine consigne immédiate, pour préparer sa voix à l'avance
+export function upcoming(nav, speed) {
+  const i = nav.steps.indexOf(nextStep(nav));
+  return i >= 0 && nav.steps[i].said < 2 && nav.steps[i].at - nav.m < Math.max(200, speed * 30) ? nearText(nav, i, speed) : null;
+}
+
 // Phrase à dire maintenant, ou null. Deux annonces par manœuvre : une pour se préparer, une pour agir.
 export function announce(nav, speed) {
   const i = nav.steps.findIndex(s => s === nextStep(nav)); if (i < 0) return null;
@@ -68,12 +78,10 @@ export function announce(nav, speed) {
   const near = Math.max(30, speed * 7), far = Math.max(150, Math.min(1500, speed * 28));
   if (d <= near && s.said < 2) {
     s.said = 2;
-    const then = nav.steps[i + 1];
-    if (then && s.type !== 'arrive' && then.at - s.at < Math.max(40, speed * 6)) return cap(`${s.text}, puis ${then.text}`);
-    return cap(s.text);
+    return nearText(nav, i, speed);
   }
   if (d <= far && d > near * 1.6 && s.said < 1) { s.said = 1; return cap(`dans ${spoken(d)}, ${s.text}`); }
   return null;
 }
 // Pas de nouveau récit juste avant une manœuvre
-export function calm(nav, speed) { const s = nextStep(nav); return !s || s.at - nav.m > Math.max(60, speed * 14); }
+export function calm(nav, speed) { const s = nextStep(nav); return !s || s.at - nav.m > Math.max(40, speed * 9); }

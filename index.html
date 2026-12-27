@@ -24,6 +24,7 @@
 <button id="recenter" hidden>Me suivre</button>
 
 <main id="sheet">
+  <aside id="siwis" hidden><p id="siwistext" role="status"></p><button id="getsiwis">Installer</button></aside>
   <section id="welcome">
     <h1>Récits de route</h1>
     <p>Un GPS qui raconte : le nom d’une rue, une légende, une anecdote : une voix vous raconte les lieux que vous traversez.</p>
@@ -57,6 +58,7 @@
   <label>Vitesse de la voix <select id="rate"><option value="0.85">Lente</option><option value="1">Normale</option><option value="1.15">Rapide</option></select></label>
   <label id="silencerow">Quand l’iPhone est en silencieux <select id="silence"><option value="oui">Parler quand même</option><option value="non">Rester muet</option></select></label>
   <label>Voix <select id="voice"></select></label>
+  <p class="credits">Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>
   <div class="row"><button class="close main">Fermer</button></div>
 </dialog>
 <script src="vendor/leaflet.js"></script>

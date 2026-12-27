@@ -1,6 +1,8 @@
 import { distance, along, searchRadius, pick, buildStory, brief, opening } from './core.js';
 import { streetsNear, knownName, knownKind, person, isPerson, overpassQuery, readOverpass } from './streets.js';
-import { prepare, progress, announce, nextStep, calm, arrow } from './nav.js';
+import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
+import { siwis, installed, risky, loadSiwis, prepare as record, forget, wav } from './siwis.js';
+import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
 
 const $ = id => document.getElementById(id);
@@ -89,27 +91,29 @@ const synth = window.speechSynthesis;
 let voices = [];
 function loadVoices() {
   voices = (synth?.getVoices() || []).filter(v => /^fr/i.test(v.lang));
-  $('voice').replaceChildren(new Option('Automatique', ''), ...voices.map(v => new Option(v.name, v.voiceURI)));
-  $('voice').value = voices.some(v => v.voiceURI === prefs.voice) ? prefs.voice : '';
+  $('voice').replaceChildren(new Option('Siwis (naturelle)', ''), new Option('Voix du téléphone', 'sys'), ...voices.map(v => new Option(v.name, v.voiceURI)));
+  $('voice').value = prefs.voice === 'sys' || voices.some(v => v.voiceURI === prefs.voice) ? prefs.voice : '';
 }
-if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
+loadVoices(); synth?.addEventListener?.('voiceschanged', loadVoices);
 
 // iPhone : le mode silencieux coupe la voix des pages web. On se déclare lecteur audio, et une piste
 // muette en boucle garde cette session ouverte. À appeler pendant un toucher.
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
-let mute = null;
+const SILENCE = URL.createObjectURL(new Blob([wav(new Float32Array(8000), 8000, 0)], { type: 'audio/wav' }));
+const player = new Audio();       // un seul lecteur, débloqué au premier toucher, sert à toutes les phrases
+let mute = null, unlocked = false, unlocking = false;
 function openSound() {
+  if (mode && !unlocked) {
+    unlocking = true; player.src = SILENCE;
+    // Remplacé par une vraie phrase avant la fin (AbortError) : le toucher a quand même compté
+    player.play().then(() => { unlocked = true; }, e => { unlocked = e.name !== 'NotAllowedError'; }).finally(() => { unlocking = false; });
+  }
   if (!IOS) return;
   const on = prefs.silence === 'oui' && !!mode;
   try { if (navigator.audioSession) navigator.audioSession.type = on ? 'playback' : 'auto'; } catch { /* ancien iOS */ }
   if (!on) { mute?.pause(); return; }
   if (!mute) {
-    const n = 8000, b = new Uint8Array(44 + n).fill(128), v = new DataView(b.buffer);   // WAV, 1 s de silence
-    b.set(new TextEncoder().encode('RIFF'), 0); v.setUint32(4, 36 + n, true); b.set(new TextEncoder().encode('WAVEfmt '), 8);
-    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, n, true);
-    v.setUint32(28, n, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
-    b.set(new TextEncoder().encode('data'), 36); v.setUint32(40, n, true);
-    mute = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); mute.loop = true;
+    mute = new Audio(SILENCE); mute.loop = true;
   }
   mute.play().catch(() => {});
 }
@@ -117,8 +121,10 @@ function openSound() {
 // Une phrase à la fois : Chrome coupe les longs textes, et la pause native ne marche pas sur Android.
 // Les consignes de route passent devant le récit, même en pause ; la phrase coupée est ensuite redite.
 const speech = { queue: [], i: 0, token: 0, live: null, done: null, urgent: null };
-function speak(queue, done) { Object.assign(speech, { queue, done, i: 0 }); if (!speech.urgent) sayNext(); }
-function guide(text) { speech.urgent = text; speech.token++; synth?.cancel(); sayNext(); }
+const natural = () => siwis.state === 'ready' && prefs.voice === '';
+function quiet() { synth?.cancel(); player.onended = player.onerror = null; if (!unlocking) player.pause(); }
+function speak(queue, done) { queue = queue.flatMap(t => pieces(t)); Object.assign(speech, { queue, done, i: 0 }); if (!speech.urgent) sayNext(); }
+function guide(text) { speech.urgent = text; speech.token++; quiet(); sayNext(); }
 function sayNext() {
   const token = ++speech.token, urgent = speech.urgent;
   if (!urgent) {
@@ -132,6 +138,23 @@ function sayNext() {
     if (urgent) speech.urgent = null; else speech.i++;
     sayNext();
   };
+  if (natural()) {
+    const speed = +prefs.rate, url = record(text, speed, true);
+    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 3).forEach(t => record(t, speed).catch(() => {}));
+    // Si le calcul traîne, la voix du téléphone prend le relais : une consigne ne doit pas arriver en retard
+    let over = false;
+    const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go); };
+    const late = setTimeout(relay, urgent ? 2500 : 12000);
+    url.then(u => {
+      if (over || token !== speech.token) return clearTimeout(late);
+      clearTimeout(late); player.src = u; player.onended = go; player.onerror = relay;
+      player.play().catch(relay);
+    }, relay);
+    return;
+  }
+  saySystem(text, urgent, token, go);
+}
+function saySystem(text, urgent, token, go) {
   // Secours si le moteur vocal est muet ou n'annonce jamais la fin
   const limit = setTimeout(() => { if (token === speech.token) { synth?.cancel(); go(); } }, synth ? 8000 + text.length * 160 : 1500 + text.length * 65);
   if (!synth) return;
@@ -151,13 +174,13 @@ function sayNext() {
 }
 // Fait taire le récit, jamais une consigne en cours
 function hush() {
-  speech.done = null; speech.queue = []; speech.i = 0;
-  if (!speech.urgent) { speech.token++; synth?.cancel(); }
+  speech.done = null; speech.queue = []; speech.i = 0; forget();
+  if (!speech.urgent) { speech.token++; quiet(); }
 }
 function setPaused(p) {
   paused = p;
   $('pause').textContent = p ? 'Reprendre' : 'Pause';
-  if (p) { if (!speech.urgent) { speech.token++; synth?.cancel(); } status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
+  if (p) { if (!speech.urgent) { speech.token++; quiet(); } status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
   else { status(current ? 'Récit en cours' : 'À l’écoute du paysage…'); if (speech.done && !speech.urgent) sayNext(); }
 }
 
@@ -337,7 +360,9 @@ function navigate() {
   const s = nextStep(nav), secs = nav.duration * left / nav.total;
   const arrival = new Date(Date.now() + secs * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   if (s) banner(arrow(s), km(Math.max(0, s.at - nav.m)), s.text[0].toUpperCase() + s.text.slice(1), `Reste ${km(left)}, ${hm(secs)}. Arrivée à ${arrival}`);
-  const t = announce(nav, pos.speed); if (t) guide(t);
+  const t = announce(nav, pos.speed);
+  if (t) guide(t);
+  else if (natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
 }
 function endNav() {
   nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]);
@@ -383,9 +408,9 @@ function start(kind) {
   mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); toldPhrases.clear(); anchor = null; quietUntil = retryAt = 0; follow = true;
   openSound();
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
-  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance('C’est parti.'); u.lang = 'fr-FR'; synth.speak(u); }
+  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : 'C’est parti.'); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
   $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
-  setPaused(false); $('search').hidden = !!nav;
+  setPaused(false); if (natural()) guide('C’est parti.'); $('search').hidden = !!nav;
   if (nav) { nav.m = 0; nav.steps.forEach(x => { x.said = 0; }); map.setZoom(16); }
   if (kind === 'gps') {
     status('Je cherche votre position…');
@@ -466,6 +491,21 @@ async function drawRoute(fit) {
 $('clear').onclick = () => { endNav(); if (mode === 'demo') { clearInterval(simTimer); pos.speed = 0; } };
 
 // ---------- Carnet et réglages ----------
+// ---------- Voix naturelle ----------
+function siwisUI() {
+  const box = $('siwis'), b = $('getsiwis'), t = $('siwistext');
+  box.hidden = prefs.voice !== '' || siwis.state === 'ready' || (siwis.state === 'off' && installed() && !risky());
+  b.hidden = siwis.state === 'loading';
+  t.textContent = siwis.state === 'loading' ? (siwis.progress < 100 ? `Voix Siwis : ${siwis.progress} %. Gardez l’application ouverte.` : 'Voix Siwis : préparation…')
+    : siwis.state === 'failed' ? 'La voix Siwis n’a pas pu s’installer. La voix du téléphone la remplace.'
+    : 'Voix naturelle Siwis : 45 Mo, une seule fois, en wifi si possible.';
+  b.textContent = siwis.state === 'failed' ? 'Réessayer' : 'Installer';
+}
+siwis.onchange = siwisUI;
+$('getsiwis').onclick = () => { navigator.storage?.persist?.().catch(() => {}); loadSiwis(); };
+siwisUI();
+if (installed() && prefs.voice === '' && !risky()) loadSiwis();
+
 $('silencerow').hidden = !IOS;
 $('openlog').onclick = () => {
   const ol = document.querySelector('#log ol');
@@ -483,7 +523,7 @@ $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
 for (const k of ['len', 'gap', 'rate', 'rues', 'move', 'silence', 'voice']) {
   if (k !== 'voice') $(k).value = prefs[k];
-  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'move' && dest && mode !== 'demo') { nav = null; drawRoute(!mode); } };
+  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'move' && dest && mode !== 'demo') { nav = null; drawRoute(!mode); } };
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

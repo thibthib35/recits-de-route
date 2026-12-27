@@ -26,8 +26,10 @@ header{position:fixed;z-index:2;top:calc(10px + env(safe-area-inset-top));left:1
 #dist{display:block;font-size:28px}#dist:empty{display:none}#turn{display:block}#left{display:block;font-size:14px;margin-top:4px}
 #trip button{border:0;font-weight:400;text-decoration:underline;padding:4px 8px}
 #recenter{position:fixed;z-index:2;right:12px;top:180px;background:#fff;color:var(--deep);border:0;box-shadow:0 2px 8px #0005}
-#sheet{position:relative;max-height:58%;overflow:auto;padding:22px max(24px,env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));background:var(--brown);box-shadow:inset 0 0 0 8px var(--brown),inset 0 0 0 10px var(--white)}
-#sheet section{max-width:720px;margin:auto}
+#sheet{position:relative;max-height:62%;overflow:auto;padding:14px max(16px,env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));background:var(--brown);border:8px solid var(--brown);box-shadow:inset 0 0 0 2px var(--white)}
+#sheet section,#siwis{max-width:720px;margin:auto}
+#siwis{display:flex;align-items:center;gap:12px;background:var(--deep);border-radius:10px;padding:10px 12px;margin-bottom:14px}#siwis p{flex:1;margin:0;font-size:15px;line-height:1.35}
+.credits{font-size:14px;color:#5d4a3e}
 h1,h2{line-height:1.1;margin:0 0 8px;font-size:32px}
 h2{font-size:27px}
 p{margin:0 0 14px}
@@ -51,5 +53,5 @@ dialog select{display:block;width:100%;padding:0 10px;border:1px solid #8a7466;b
 #log a{color:var(--blue);font-weight:700}#log small{display:block;color:#5d4a3e}
 .me{width:24px;height:24px;border-radius:50%;background:var(--blue);border:4px solid #fff;box-shadow:0 0 6px #0009}
 .leaflet-container{font:inherit;font-size:13px}
-@media(min-width:900px){body{flex-direction:row-reverse}#sheet{width:440px;max-height:none;padding:32px}header{left:456px}}
+@media(min-width:900px){body{flex-direction:row-reverse}#sheet{width:440px;max-height:none;padding:24px}header{left:456px}}
 @media(max-height:480px) and (orientation:landscape){body{flex-direction:row-reverse}#sheet{width:52%;max-height:none}header{left:calc(52% + 12px)}#recenter{top:auto;bottom:24px}}
