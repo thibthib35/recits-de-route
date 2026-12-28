@@ -25,7 +25,7 @@ export function loadSiwis() {
     if (d.error) j.no(new Error(d.error));
     else {
       const url = URL.createObjectURL(new Blob([wav(d.pcm, RATE)], { type: 'audio/wav' }));
-      sounds.set(url, { pcm: d.pcm, gaps: pauses(d.pcm, RATE) }); j.ok(url);
+      sounds.set(url, { pcm: d.pcm, gaps: pauses(d.pcm, RATE), end: speechEnd(d.pcm, RATE) }); j.ok(url);
     }
     pump();
   };
@@ -51,8 +51,15 @@ export function prepare(text, speed, now) {
 // Un nouveau récit rend inutiles les phrases pas encore calculées
 export function forget() { waiting.splice(0).forEach(j => j.no(new Error('abandon'))); }
 
-// Son PCM → fichier WAV 16 bits, avec un court silence final entre les phrases
-export function wav(pcm, rate, tail = .18) {
+// Fin réelle de la parole, en secondes (le modèle ajoute un peu de silence)
+export function speechEnd(pcm, rate) {
+  let peak = 0; for (const x of pcm) peak = Math.max(peak, Math.abs(x));
+  let i = pcm.length - 1; while (i > 0 && Math.abs(pcm[i]) < peak * .02) i--;
+  return (i + 1) / rate;
+}
+// Son PCM → fichier WAV 16 bits. Le long silence final laisse au Bluetooth et aux voitures, qui jouent
+// en retard, le temps de sortir la fin de la phrase.
+export function wav(pcm, rate, tail = 1.2) {
   const n = pcm.length + Math.round(rate * tail), v = new DataView(new ArrayBuffer(44 + n * 2));
   const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
   let peak = .01; for (const x of pcm) peak = Math.max(peak, Math.abs(x));
@@ -81,7 +88,7 @@ export function resumePoint(gaps, t) {
 }
 // Suite d'une phrase déjà calculée, à partir de l'instant t
 export function after(url, t) {
-  const s = sounds.get(url); if (!s || t <= 0) return { url, from: 0 };
+  const s = sounds.get(url); if (!s || t <= 0) return { url, from: 0, end: s?.end };
   const from = resumePoint(s.gaps, t);
-  return { url: URL.createObjectURL(new Blob([wav(s.pcm.subarray(Math.floor(from * RATE)), RATE)], { type: 'audio/wav' })), from };
+  return { url: URL.createObjectURL(new Blob([wav(s.pcm.subarray(Math.floor(from * RATE)), RATE)], { type: 'audio/wav' })), from, end: s.end - from };
 }

@@ -122,13 +122,18 @@ loadVoices(); synth?.addEventListener?.('voiceschanged', loadVoices);
 // muette en boucle garde cette session ouverte. À appeler pendant un toucher.
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
 const SILENCE = URL.createObjectURL(new Blob([wav(new Float32Array(8000), 8000, 0)], { type: 'audio/wav' }));
-const player = new Audio();       // un seul lecteur, débloqué au premier toucher, sert à toutes les phrases
+// Deux lecteurs débloqués au premier toucher, qui se relaient : changer la source d'un lecteur efface le son
+// pas encore sorti du haut-parleur, donc la fin de la phrase quand il y a du retard (Bluetooth, voiture)
+const players = [new Audio(), new Audio()];
+let player = players[0], playTimer = null;
+const GAP = .4;                   // secondes entre la fin d'une phrase et le début de la suivante
 let mute = null, unlocked = false, unlocking = false;
 function openSound() {
   if (mode && !unlocked) {
-    unlocking = true; player.src = SILENCE;
+    unlocking = true;
     // Remplacé par une vraie phrase avant la fin (AbortError) : le toucher a quand même compté
-    player.play().then(() => { unlocked = true; }, e => { unlocked = e.name !== 'NotAllowedError'; }).finally(() => { unlocking = false; });
+    Promise.all(players.map(p => { p.src = SILENCE; return p.play().then(() => true, e => e.name !== 'NotAllowedError'); }))
+      .then(ok => { unlocked = ok.every(Boolean); unlocking = false; });
   }
   if (!IOS) return;
   const on = prefs.silence === 'oui' && !!mode;
@@ -151,10 +156,22 @@ function bookmark() {
   if (n) speech.mark = { text: n.text, kind: n.kind, at: n.at() };
 }
 const natural = () => siwis.state === 'ready' && prefs.voice === '';
-function quiet() { synth?.cancel(); player.onended = player.onerror = null; if (!unlocking) player.pause(); }
+function quiet() { synth?.cancel(); clearInterval(playTimer); player.onended = player.onerror = null;
+  if (!unlocking && !player.spoken) player.pause();     // phrase finie : on laisse sortir sa fin
+}
+// Joue une phrase sur l'autre lecteur et appelle `next` peu après la fin de la parole
+function play(url, end, next, fail) {
+  clearInterval(playTimer); player.onended = player.onerror = null;
+  player = players[player === players[0] ? 1 : 0];
+  const p = player; p.spoken = false; p.src = url;
+  const finish = () => { if (p.spoken) return; p.spoken = true; clearInterval(playTimer); next(); };
+  p.onended = finish; p.onerror = fail;
+  if (end) playTimer = setInterval(() => { if (p.currentTime >= end + GAP) finish(); }, 40);
+  p.play().catch(fail);
+}
 function speak(queue, done) { queue = queue.flatMap(t => typeof t === 'string' ? pieces(t) : t); Object.assign(speech, { queue, done, i: 0, now: null, mark: null }); if (!speech.urgent) sayNext(); }
 function guide(text, soft) {
-  if (soft && speech.now?.kind === 'siwis' && player.duration - player.currentTime < 4) { speech.next = text; return; }
+  if (soft && speech.now?.kind === 'siwis' && !player.spoken && speech.now.end - player.currentTime < 4) { speech.next = text; return; }
   bookmark(); speech.next = null; speech.urgent = text; speech.token++; quiet(); sayNext();
 }
 // Barre d'avancement et animation du lecteur
@@ -195,9 +212,8 @@ function sayNext() {
       if (over || token !== speech.token) return clearTimeout(late);
       clearTimeout(late);
       const part = after(u, mark?.kind === 'siwis' ? mark.at : 0);
-      if (!urgent) speech.now = { text, kind: 'siwis', at: () => part.from + player.currentTime };
-      player.src = part.url; player.onended = go; player.onerror = relay;
-      player.play().catch(relay);
+      if (!urgent) speech.now = { text, kind: 'siwis', at: () => part.from + player.currentTime, end: part.end };
+      play(part.url, part.end, go, relay);
     }, relay);
     return;
   }
