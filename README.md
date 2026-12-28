@@ -14,3 +14,9 @@ Les serveurs publics OSM et OSRM conviennent à un usage personnel, pas à une d
 ## Voix Siwis (`voice/`)
 Synthèse vocale calculée sur le téléphone. Modèle Piper `fr_FR-siwis-medium` (corpus SIWIS, CC BY 4.0), poids réduits en 16 bits.
 Moteurs : onnxruntime-web (MIT), piper-phonemize avec eSpeak NG (GPL-3.0 ou ultérieure, https://github.com/espeak-ng/espeak-ng), données limitées au français et à l'anglais.
+
+## Les histoires insolites
+
+Par défaut, l'application ne raconte que ce qui sort du commun, et se tait le reste du temps. Elle puise d'abord dans `data/gems.json`, une sélection d'histoires triées à la main (France, avec une couverture renforcée en Bretagne et sur l'axe Saint-Malo – Nantes – Limoges – Toulouse), puis lit les articles Wikipédia proches avec un filtre sévère. Le réglage « Histoires » permet de revenir à tous les lieux.
+
+Les histoires sont tirées de Wikipédia (articles des communes et rubrique « Le saviez-vous ? »), licence CC BY-SA.
