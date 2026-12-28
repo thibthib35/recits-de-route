@@ -1,7 +1,7 @@
-import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote } from './core.js';
-import { BADGES, add, level, goal, announceBadge } from './collection.js';
+import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote, remarkable, pickGem, nameKey, forVoice, sentences } from './core.js';
+import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices } from './quiz.js';
-import { streetsNear, knownName, knownKind, streetQuestion, person, isPerson, overpassQuery, readOverpass } from './streets.js';
+import { streetsNear, knownName, knownKind, streetQuestion, wittyName, person, isPerson, overpassQuery, readOverpass } from './streets.js';
 import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav } from './siwis.js';
 import { pieces } from './voice/text.js';
@@ -20,7 +20,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', move: 'car', voice: '', ...load('prefs', {}) };
+const prefs = { len: '2', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', ...load('prefs', {}) };
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
 const votes = load('votes', {}), taste = load('taste', {});
@@ -32,7 +32,7 @@ function collect(id) {
   const b = add(stats, id); save('stats', stats);
   if (!b) return [];
   toast(b.level === 1 ? `Nouveau tampon : ${b.name}` : `${b.name}, niveau ${b.level}`);
-  return [announceBadge(b)];
+  return [];      // à l'écran seulement : la voix se garde pour les histoires
 }
 let toastTimer;
 function toast(t) { const e = document.getElementById('toast'); e.textContent = t; e.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { e.hidden = true; }, 5000); }
@@ -46,7 +46,8 @@ let paused = false, busy = false, quietUntil = 0, retryAt = 0;
 let net = null, netAt = null, netRetry = 0, netBusy = false;   // rues autour de nous
 let commune = '', streetQuiet = 0;
 let lastStreet = 0, sinceQuiz = 0; const trip = [];     // lieux racontés pendant ce trajet, pour les questions de mémoire
-const toldStreets = new Set(), toldPhrases = new Set();
+const toldStreets = new Set(), toldPhrases = new Set(load('phrases', []));
+const remember = t => { toldPhrases.add(t); save('phrases', [...toldPhrases].slice(-300)); };
 let run = 0;                     // change à chaque nouveau récit : annule les réponses en retard
 let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest = false;
 let watchId = null, simTimer = null, lock = null;
@@ -106,6 +107,28 @@ async function refreshPlaces(radius) {
 async function article(id) {
   const d = await wiki({ prop: 'extracts', explaintext: 1, exsectionformat: 'wiki', pageids: id });
   return d.query?.pages?.[0]?.extract || '';
+}
+
+// ---------- Pépites « Le saviez-vous ? » ----------
+let gems = [], people = {};
+const rare = () => prefs.choice === 'rare';
+getJSON('data/gems.json').then(d => {
+  gems = d.places.map(([id, title, lat, lon, description, ...texts]) => ({ id, title, lat, lon, description, texts, length: 0, thumb: '' }));
+  people = d.people;
+}).catch(() => {});
+const gemRadius = () => prefs.move === 'foot' && (pos.speed || 0) < 4 ? 3000 : 12000;
+// Articles déjà lus sans rien d'étonnant : on ne les relit pas
+const dull = new Set(load('dull', [])), found = new Map();
+let reads = [], readAt = 0;
+async function findRemarkable(place) {
+  if (dull.has(place.id)) return null;
+  if (!found.has(place.id)) {
+    readAt = Date.now();
+    const parts = remarkable(await article(place.id));
+    if (!parts) { dull.add(place.id); save('dull', [...dull].slice(-3000)); return null; }
+    found.set(place.id, parts);
+  }
+  return found.get(place.id);
 }
 
 // ---------- Voix ----------
@@ -259,20 +282,23 @@ function setPaused(p) {
 // ---------- Récit ----------
 const talking = () => !!(speech.done || speech.urgent);
 
-async function tell(place, hello) {
+async function tell(place, hello, texts) {
   const id = ++run;
   hush(); if (paused) setPaused(false);
   busy = true; status(`Je me renseigne sur ${place.title}…`);
   let all;
-  try { all = buildStory(await article(place.id)); if (prefs.len === '2') all = brief(all); }
+  try {
+    if (texts) all = texts;
+    else { all = buildStory(await article(place.id)); if (prefs.len === '2') all = brief(all); }
+  }
   catch (e) { if (id === run) { busy = false; offline(e); } return; }
   if (id !== run) return;
   const fresh = !heard.has(place.id);
   busy = false; heard.add(place.id);
-  if (all.length < 2) { status('Pas assez à raconter ici, je cherche plus loin.'); drawPlaces(); return; }
+  if (!texts && all.length < 2) { status('Pas assez à raconter ici, je cherche plus loin.'); drawPlaces(); return; }
   const theme = kind(place);
-  current = { place, all, from: +prefs.len, key: 'p' + place.id, theme };
-  sinceQuiz++; if (all[1]) trip.push({ title: place.title, clue: all[1] });
+  current = { place, all, from: texts ? texts.length : +prefs.len, lazy: !!texts, key: 'p' + place.id, theme };
+  sinceQuiz++; if (texts || all[1]) trip.push({ title: place.title, clue: texts ? texts.at(-1) : all[1] });
   const won = fresh ? [...collect(theme), ...(all.slice(0, current.from).some(t => /légende/i.test(t)) ? collect('legend') : [])] : [];
   log = [{ id: place.id, title: place.title, description: place.description, at: Date.now() }, ...log.filter(e => e.id !== place.id)].slice(0, 500);
   save('log', log);
@@ -338,18 +364,24 @@ $('askquiz').onclick = () => { if (!pos) return; run++; busy = false; hush(); if
 
 $('photo').onerror = () => { $('photo').hidden = true; };
 function badge(name) { use($('badge').firstElementChild, name); }
-function credit(id) { $('source').hidden = !id; if (id) $('source').href = `https://fr.wikipedia.org/?curid=${id}`; }
+function credit(id) { $('source').hidden = !id; if (id) $('source').href = typeof id === 'string' ? `https://fr.wikipedia.org/wiki/${encodeURIComponent(id)}` : `https://fr.wikipedia.org/?curid=${id}`; }
 function startPart(list) {
   status(current.asking ? 'À vous de jouer' : current.quiz ? 'La réponse' : 'Récit en cours');
-  $('more').disabled = current.from >= current.all.length;
+  $('more').disabled = !current.lazy && current.from >= current.all.length;
   speak(list, () => {
     streetQuiet = Date.now() + 12000;
     quietUntil = Math.max(quietUntil, Date.now() + (current.street ? 15 : +prefs.gap) * 1000);
     status('Récit terminé. Le prochain viendra tout seul.');
   });
 }
-$('more').onclick = () => {
+$('more').onclick = async () => {
   if (!current) return;
+  if (current.lazy) {       // pépite : la suite vient de l'article complet
+    const c = current; $('more').disabled = true;
+    try { const more = buildStory(await article(c.place.id)); c.all = [...c.all, ...more.filter(t => !c.all.includes(t))]; c.lazy = false; }
+    catch { if (c === current) { $('more').disabled = false; status('Pas de réseau pour lire la suite.'); } return; }
+    if (c !== current) return;
+  }
   if (paused) setPaused(false);
   // Si le récit n'est pas fini, on enchaîne la suite sans rien sauter
   const rest = speech.done ? speech.queue.slice(speech.i) : [];
@@ -385,6 +417,15 @@ async function page(title) {
 }
 // Ce qu'on peut dire d'une rue, du plus sûr au plus général
 async function streetStory(s) {
+  if (rare()) {
+    const who = person(s.name), key = who && nameKey(who);
+    if (key && people[key]) return { id: people[key][0], all: people[key].slice(1) };
+    const witty = wittyName(s.name); if (witty) return { all: [witty] };
+    if (!who || Date.now() - readAt < 6000) return null;
+    readAt = Date.now();
+    const p = await page(who), parts = p && isPerson(p.extract) && remarkable(p.extract);
+    return parts ? { id: p.pageid, all: parts } : null;
+  }
   if (s.wikidata || s.origin) {
     let title = '', desc = s.origin;
     if (/^Q\d+$/.test(s.wikidata)) {
@@ -415,10 +456,10 @@ async function street() {
   if (id !== run) return true;
   toldStreets.add(s.name + commune);
   const riddle = prefs.quiz !== 'non' && sinceQuiz >= 2 && streetQuestion(s.name);
-  if (riddle && !toldPhrases.has(riddle.why)) { toldPhrases.add(riddle.why); collect('sign'); ask(riddle, s.name); return true; }
+  if (riddle && !toldPhrases.has(riddle.why)) { remember(riddle.why); collect('sign'); ask(riddle, s.name); return true; }
   if (!found || toldPhrases.has(found.all[0])) return false;   // la même blague ne sert qu'une fois
-  toldPhrases.add(found.all[0]);
-  const n = found.id ? (found.sure === false ? 3 : 2) : found.all.length;
+  remember(found.all[0]);
+  const n = rare() ? found.all.length : found.id ? (found.sure === false ? 3 : 2) : found.all.length;
   current = { place: { id: null }, all: found.all, from: n, street: true, key: 'r' + s.name, theme: 'sign' };
   sinceQuiz++; lastStreet = Date.now(); const won = collect('sign');
   $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = 'Le nom de la rue';
@@ -428,6 +469,12 @@ async function street() {
 }
 async function newCommune() {
   const c = net?.commune; if (!c || c.name === commune) return false;
+  if (rare()) {
+    commune = c.name;
+    const g = gems.find(g => g.title === c.wiki && !heard.has(g.id));
+    if (g) await tell(g, `Vous êtes à ${c.name}.`, g.texts);
+    return !!g;
+  }
   const id = run, d = await wiki({ ...PROPS, titles: c.wiki, redirects: 1 });
   if (id !== run) return true;
   commune = c.name;
@@ -450,14 +497,27 @@ async function think() {
     }
     if (id !== run || Date.now() < quietUntil || Date.now() < retryAt) return;
     if (prefs.quiz !== 'non' && sinceQuiz >= 4) return quizNow();
+    if (rare()) {
+      const g = pickGem(gems, pos, pos.heading, gemRadius(), heard, taste);
+      if (g) return await tell(places.find(p => p.id === g.id) || g, null, g.texts);
+    }
     for (const radius of new Set([searchRadius(pos.speed), 10000])) {
       const stale = !fetchedAt || fetchedRadius < radius || distance(fetchedAt, pos) > fetchedRadius / 4 || Date.now() - fetchedTime > 3600e3;
       if (stale) await refreshPlaces(radius);
       if (id !== run) return;
-      const p = pick(places, pos, pos.heading, radius, heard, taste);
+      const p = pick(rare() ? places.filter(p => !dull.has(p.id)) : places, pos, pos.heading, radius, heard, taste);
+      if (p && rare()) {
+        // Lit les articles un par un, sans insister auprès de Wikipédia ; se tait si rien n'étonne
+        reads = reads.filter(t => Date.now() - t < 300000);
+        if (reads.length >= 12) break;
+        reads.push(Date.now()); status('Je cherche quelque chose d’étonnant…');
+        const parts = await findRemarkable(p); if (id !== run) return;
+        if (parts) await tell(p, null, parts);
+        return;
+      }
       if (p) { await tell(p); return; }
     }
-    status('Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
+    status(rare() ? 'Rien d’exceptionnel par ici. Je guette la prochaine histoire.' : 'Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
   } catch (e) { if (id === run) offline(e); }
   finally { if (id === run) busy = false; }
 }
@@ -544,7 +604,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
-  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); toldPhrases.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true;
+  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true;
   openSound();
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : 'C’est parti.'); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
@@ -684,7 +744,7 @@ $('wipe').onclick = () => {
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
-for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'voice']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice']) {
   if (k !== 'voice') $(k).value = prefs[k];
   $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }

@@ -182,3 +182,54 @@ export function vote(votes, taste, key, theme, v) {
   taste[theme] = Math.max(-4, Math.min(4, (taste[theme] || 0) + now - old));
   return now;
 }
+
+// ---------- Mode « seulement l'insolite » ----------
+const L = '(?<!\\p{L})', E = '(?!\\p{L})', w = (re, v) => [new RegExp(L + '(?:' + re + ')' + E, 'iu'), v];
+const STRIKING = [
+  w('canular|supercherie|insolite|cocasse|rocambolesque|malédiction|maudite?s?|fantômes?|hantée?s?|dragons?|sorci[eè]re?s?|loups?-garous?|ovnis?|soucoupes? volantes?', 6),
+  w('par erreur|déguisée?s?|travestie?s?|faussaires?|espionn?e?s?|contrebandiers?|pirates?|brigands?|alchimistes?|momies?|momifiée?s?|sosies?', 5),
+  w('légende|diable|trésors?|miracles?|ironie|paradoxalement|duels?|s.évad\\p{L}+|évasion|guillotin\\p{L}+|scandales?|absurde|ridicule|moqueries?|éléphants?|girafes?|ours|singes?|chameaux?', 4),
+  w('volée?s?|dérobée?s?|perdue?s?|disparut|mystérieu\\p{L}+|étrange\\p{L}*|curieu\\p{L}+|squelettes?|crânes?|paris? (?:avec|que|de)|en échange d\\p{L}*|refus\\p{L}+|interdit\\p{L}*|cochons?|ânes?|chèvres?|chats?|loups?', 3),
+  w('surnomm\\p{L}+|jamais (?:été )?(?:achevée?|terminée?|construite?|utilisée?)|s.effondr\\p{L}+|raconte\\p{L}*|rumeurs?|cach\\p{L}+|secr\\p{L}+|ivresse|ivres?|farces?', 2.5),
+  [/(?:seule?|uniques?|premi[eè]re?|plus (?:petite?|grande?|vieux|vieille|ancien(?:ne)?|haute?|longue?|courte?|étroite?|profonde?))(?!\p{L}).{0,60}(?:de France|au monde|du monde|d['’]Europe|en Europe|en France)/iu, 5],
+];
+const DRY = [w('classée?s? (?:au titre|monument)|monuments? historiques?|inscrite? (?:au titre|à l.inventaire)|superficie|hectares|habitants|canton|arrondissement|intercommunalité|recensement|limitrophes?|inventaire|restaur\\p{L}+|style (?:roman|gothique)|nef|chœur|travées?', -2.5)];
+const GRIM = w('viols?|violée?s?|inceste|massacr\\p{L}+|génocide|déport\\p{L}+|tortur\\p{L}+|suicid\\p{L}+|fusill\\p{L}+|camps? de concentration|assassin\\p{L}+|attentats?|enfants? mort', 1)[0];
+const WEAK = /^(il|elle|ils|elles|ce|cet|cette|ces|celui|celle|ceux|celles|c['’]|on|en|y|mais|puis|ainsi|cependant|toutefois|de plus|son|sa|ses|leurs?|le premier|le second|ce dernier|cette dernière|l['’]édifice|selon (?:lui|elle|eux))(?!\p{L})/iu;
+export function strike(s) {
+  if (GRIM.test(s)) return -9;
+  const v = [...STRIKING, ...DRY].reduce((n, [re, x]) => n + (re.test(s) ? x : 0), 0);
+  return v - Math.max(0, (s.match(/\d+/g) || []).length - 2) * 1.5;   // les phrases bourrées de dates lassent
+}
+// Le passage le plus frappant d'un article, avec la phrase d'avant si elle est nécessaire ; null si rien ne sort du lot
+export function remarkable(extract, bar = 6) {
+  let best = null, top = 0;
+  for (const s of sections(extract)) {
+    if (SKIP.test(s.path) && !ORDER[0].test(s.path)) continue;
+    for (const line of s.text.split('\n')) {
+      const list = sentences(forVoice(line));
+      list.forEach((t, i) => {
+        if (t.length < 40 || t.length > 300 || !/[.!?…»"]$/.test(t)) return;
+        const v = strike(t); if (v < bar || v <= top) return;
+        const parts = [t];
+        if (WEAK.test(t)) { const p = list[i - 1]; if (!p || WEAK.test(p) || p.length + t.length > 420 || strike(p) < -5) return; parts.unshift(p); }
+        top = v; best = parts;
+      });
+    }
+  }
+  return best;
+}
+// Pépite la plus proche devant nous : [id, titre, lat, lon, description, phrases…]
+export function pickGem(gems, pos, heading, radius, heard, taste = {}) {
+  let best = null, top = -Infinity;
+  const dlat = radius / 111000;
+  for (const g of gems) {
+    if (Math.abs(g.lat - pos.lat) > dlat || heard.has(g.id)) continue;
+    const d = distance(pos, g); if (d > radius) continue;
+    let s = -d / radius * 3 + (taste[kind(g)] || 0) * .5;
+    if (heading != null && d > 200) { const a = Math.abs(turn(heading, bearing(pos, g))); s += a < 60 ? 1.5 : a > 110 ? -2.5 : 0; }
+    if (s > top) { top = s; best = g; }
+  }
+  return best;
+}
+export const nameKey = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();

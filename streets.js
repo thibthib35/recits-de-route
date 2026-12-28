@@ -76,6 +76,9 @@ export function knownName(name) {
   const n = plain(name);
   return NAMES.find(([re]) => re.test(n))?.[1] || null;
 }
+// Noms dont la phrase vaut vraiment le détour, pour le mode « seulement l'insolite »
+const WITTY = /four|lavoir|14|quatorze|11 novembre|onze|victor hugo|pasteur|gambetta|jeanne d|cordelier|jacobin|lion d'or|chat qui|jean jaures/;
+export const wittyName = name => { const t = knownName(name); return t && WITTY.test(plain(name)) ? t : null; };
 export const knownKind = name => KINDS.find(([re]) => re.test(plain(name)))?.[1] || null;
 
 // « Rue du Docteur Émile Roux » → « Émile Roux » ; null si ce n'est pas un nom de personne plausible

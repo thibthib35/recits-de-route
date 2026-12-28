@@ -78,6 +78,7 @@
   <div id="stamps" role="tabpanel"></div><div id="places" role="tabpanel" hidden><p id="count"></p><ol></ol></div><button id="wipe">Tout effacer</button></dialog>
 <dialog id="set"><div class="top"><h2>Réglages</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <h3>Les récits</h3><div class="group">
+  <label><span>Histoires</span><select id="choice"><option value="rare">Seulement l’insolite</option><option value="tout">Tous les lieux</option></select></label>
   <label><span>Longueur</span><select id="len"><option value="2">Très courte</option><option value="4">Courte</option><option value="8">Moyenne</option><option value="16">Longue</option></select></label>
   <label><span>Silence entre deux</span><select id="gap"><option value="10">10 secondes</option><option value="45">45 secondes</option><option value="180">3 minutes</option><option value="600">10 minutes</option></select></label>
   <label><span>Noms des rues</span><select id="rues"><option value="oui">Les expliquer</option><option value="non">Ne rien dire</option></select></label></div>
@@ -92,7 +93,7 @@
   <label><span>Apparence</span><select id="theme"><option value="">Automatique</option><option value="light">Claire</option><option value="dark">Sombre</option></select></label></div>
   <h3>Vos données</h3>
   <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et au service d’itinéraires si vous choisissez une destination. Le carnet et les réglages restent sur ce téléphone.</p>
-  <p class="fine">Récits : articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>
+  <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>
 </dialog>
 <script src="vendor/leaflet.js"></script>
 <script type="module" src="app.js"></script>
