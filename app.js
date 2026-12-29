@@ -67,7 +67,15 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, att
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const dots = L.layerGroup().addTo(map);
 const line = L.polyline([], { color: '#2458e6', weight: 7, opacity: .9 }).addTo(map);
-const me = L.marker([0, 0], { icon: L.divIcon({ className: 'me', html: '<svg class="i"><use href="#i-me"/></svg>', iconSize: [40, 40] }), keyboard: false, zIndexOffset: 1000 });
+// Notre pastille : voiture, vélo ou marcheur, toujours droit ; la pointe autour montre la direction
+const meIcon = () => L.divIcon({ className: 'me', html: `<i class="dir" hidden></i><svg class="i"><use href="#i-${prefs.move}"/></svg>`, iconSize: [48, 48] });
+let faced = 0;
+function face(heading) {
+  const e = me.getElement()?.firstElementChild; if (!e || heading == null) return;
+  faced += ((heading - faced) % 360 + 540) % 360 - 180;      // par le plus court chemin
+  e.hidden = false; e.style.transform = `rotate(${faced}deg)`;
+}
+const me = L.marker([0, 0], { icon: meIcon(), keyboard: false, zIndexOffset: 1000 });
 let follow = true;
 // Le bandeau couvre le haut de la carte : on place la position un peu plus bas que le centre
 const ahead = (p, z = map.getZoom()) => nav ? map.unproject(map.project(p, z).subtract([0, 55]), z) : p;
@@ -594,7 +602,7 @@ setInterval(think, 3000);
 function moved(p) {
   const first = !pos;
   pos = p; me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
-  const tip = me.getElement()?.firstElementChild; if (tip && p.heading != null) tip.style.transform = `rotate(${p.heading}deg)`;
+  face(p.heading);
   if (first) map.setView(ahead(p, nav ? 16 : 14), nav ? 16 : 14); else if (follow) map.panTo(ahead(p));
   if (nav) navigate();
   if (first) think();
@@ -709,6 +717,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
   mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true; owed = true; toldAt = Date.now();
+  me.setIcon(meIcon());
   openSound(); nowPlaying('Aventuroad');
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   const hi = nav || kind === 'demo' ? 'C’est parti.' : 'C’est parti, sans destination.';

@@ -30,7 +30,9 @@ h1,h2,h3,p{margin:0}h1{font-size:34px;font-weight:800;line-height:1.05;letter-sp
 .pin,.me{display:grid;place-items:center;border-radius:50%}
 .pin{background:#fff;color:#8d2441;box-shadow:0 2px 8px #2c0d2055}.pin .i{width:19px;height:19px}
 .pin.old{color:#b59aa5}.pin.on{background:var(--coral);color:#fff;border:3px solid #fff}.pin.on .i{width:24px;height:24px}
-.me{background:#fff;color:var(--blue);box-shadow:0 2px 10px #0006}.me .i{width:26px;height:26px;transition:transform .3s}
+.me{background:var(--blue);color:#fff;border:3px solid #fff;box-shadow:0 2px 10px #0006}.me .i{width:28px;height:28px}
+.dir{position:absolute;inset:-3px;transition:transform .3s}.dir[hidden]{display:none}
+.dir::before{content:'';position:absolute;left:50%;top:-11px;margin-left:-9px;border:9px solid transparent;border-top:0;border-bottom:12px solid var(--blue);filter:drop-shadow(0 0 1.5px #fff) drop-shadow(0 0 1px #fff)}
 #recenter{position:absolute;z-index:2;right:14px;bottom:44px;background:var(--bg);color:var(--blue);box-shadow:var(--shadow);width:54px;height:54px}
 
 /* Recherche et guidage */
