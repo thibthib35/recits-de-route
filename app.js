@@ -3,6 +3,7 @@ import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
 import { streetsNear, common, knownKind, riddle, person, trusted, overpassQuery, readOverpass, readSign } from './streets.js';
 import { figure } from './noms.js';
+import { exchange, guess, grave } from './duo.js';
 import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
 import { cleanKey, validKey, liveURL, reassess, readLive, placeJams, warn, keepSaid, minutes, place as onRoute, limitAt, lanesAt, laneText } from './traffic.js';
 import { roadAhead, prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
@@ -25,7 +26,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', roadvoice: 'autre', cross: 'oui', ours: 'oui', famquiz: 'oui', avoid: '', orient: 'route', flow: 'oui', panel: 'petit', ...load('prefs', {}) };
+const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', roadvoice: 'autre', duo: 'parfois', still: 'non', signal: '', cross: 'oui', ours: 'oui', famquiz: 'oui', avoid: '', orient: 'route', flow: 'oui', panel: 'petit', ...load('prefs', {}) };
 prefs.len = lengthOf(prefs.len);
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
@@ -282,6 +283,11 @@ const GAP = .7;                   // secondes entre la fin d'une phrase et le d�
 let listening = null;             // histoire de famille en cours d'écoute
 let mute = null, unlocked = false, unlocking = false;
 function openSound() {
+  if (still()) {      // rien n'est dit : on ne prend pas la main sur la musique du téléphone
+    mute?.pause(); try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch { /* ancien iOS */ }
+    if (prefs.signal === 'son' && !bell.ready) { bell.src = SILENCE; bell.play().then(() => { bell.ready = true; }, () => {}); }
+    return;
+  }
   if ((mode || listening) && !unlocked) {
     unlocking = true;
     // Remplacé par une vraie phrase avant la fin (AbortError) : le toucher a quand même compté
@@ -319,6 +325,59 @@ function bookmark() {
   const n = speech.now; speech.now = null;
   if (n) speech.mark = { text: n.text, kind: n.kind, at: n.at() };
 }
+// ---------- Mode silencieux ----------
+// À pied seulement : tout s'affiche, un signal prévient, rien n'est dit. En voiture ou à vélo, on ne lit pas en roulant.
+const canBuzz = 'vibrate' in navigator && !IOS, bell = new Audio();      // Safari ne sait pas faire vibrer l'iPhone
+let rushed = 0, tooFast = false, wasStill = false, shown = null, tapAt = 0;
+addEventListener('pointerdown', () => { tapAt = Date.now(); }, { capture: true, passive: true });
+const still = () => prefs.still === 'oui' && prefs.move === 'foot' && !listening && !(nav?.access && nav.by === 'car');
+const SIGNAL = { gauche: [[90, 110, 90], [880, 620]], droite: [[350], [660]], arrivee: [[350, 150, 350], [660, 830, 990]], info: [[180], [740]], recit: [[50], [520]] };
+const tones = {};
+function tone(kind) {
+  return tones[kind] ||= URL.createObjectURL(new Blob([wav(Float32Array.from({ length: SIGNAL[kind][1].length * 4000 }, (_, i) => .12 * Math.sin(2 * Math.PI * SIGNAL[kind][1][Math.floor(i / 4000)] * i / 22050) * Math.exp(-(i % 4000) / 1300)), 22050, .1, 0)], { type: 'audio/wav' }));
+}
+const meaning = t => /destination|arriv|au départ|au bout/i.test(t) ? 'arrivee' : /(gauche|droite)/i.exec(t)?.[1].toLowerCase() || 'info';
+function signal(kind) {
+  if (canBuzz) navigator.vibrate(SIGNAL[kind][0]);
+  if (prefs.signal === 'son') { bell.src = tone(kind); bell.play().catch(() => {}); }
+  const e = kind === 'recit' ? $('sheet') : $('trip').hidden ? $('toast') : $('trip');
+  e.classList.remove('signal'); void e.offsetWidth; e.classList.add('signal');
+}
+// L'équivalent muet de la voix : affiche, prévient, laisse le temps de lire
+function show(text, urgent, go) {
+  if (urgent) {
+    if (/^C’est parti/.test(text)) return go();
+    const kind = meaning(text); if (kind === 'arrivee' || kind === 'info' || $('trip').hidden) toast(text);
+    signal(kind); return setTimeout(go, 1200);
+  }
+  $('text').textContent = current?.asking || text;
+  if (shown !== text) { shown = text; $('sheet').scrollTop = 0; if (Date.now() - tapAt > 1500) signal('recit'); }
+  setTimeout(go, current?.asking ? 1000 : Math.max(8000, text.length * 65));
+}
+function stillUI() {
+  const foot = prefs.move === 'foot', on = prefs.still === 'oui';
+  $('stillrow').hidden = $('stillbtn').hidden = !foot; $('still').checked = on; $('stillbtn').setAttribute('aria-pressed', on);
+}
+// Passe d'un mode à l'autre sans perdre le récit en cours
+function switchStill() {
+  wasStill = still(); openSound(); shown = null; const c = current;
+  if (speech.done && c && !c.quiz && !paused) { hush(); startPart(c.all.slice(0, c.from)); }
+  else { speech.token++; quiet(); if (speech.urgent || (speech.done && !paused)) sayNext(); }
+}
+function setStill(on) {
+  prefs.still = on ? 'oui' : 'non'; save('prefs', prefs); stillUI();
+  if (!mode) return;
+  if (!on && synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); }      // iPhone : la voix se débloque pendant un toucher
+  switchStill(); toast(on ? 'Mode silencieux : rien ne sera dit' : 'La voix est de retour');
+}
+$('still').onchange = () => setStill($('still').checked);
+$('stillbtn').onclick = () => setStill(prefs.still !== 'oui');
+$('stilltext').textContent = canBuzz ? 'Rien n’est dit. Tout s’affiche, et le téléphone vibre.' : 'Rien n’est dit. Tout s’affiche, et l’écran vous fait signe.';
+$('signal').options[0].textContent = canBuzz ? 'Vibration' : 'Écran seul'; $('signal').options[1].textContent = canBuzz ? 'Vibration et petit son' : 'Petit son';
+$('signaltext').textContent = 'Le mode silencieux existe seulement à pied. ' + (canBuzz ? 'Deux vibrations : à gauche. Une longue : à droite. Deux longues : l’arrivée. Une toute courte : une histoire à lire.'
+  : 'L’iPhone ne laisse pas un site le faire vibrer : le bandeau clignote, ou un petit son vous prévient.');
+stillUI();
+
 // Les récits ont une voix, la route a l'autre : on sait tout de suite si c'est une histoire ou une direction
 const teller = () => prefs.voice === '' ? siwis : prefs.voice === 'pierre' ? pierre : null;      // null : voix du téléphone
 const twoVoices = () => prefs.roadvoice !== 'meme';
@@ -360,11 +419,33 @@ function play(url, end, next, fail) {
 }
 // Les phrases qui se suivent sont réunies : le récit est lu d'un trait
 function joined(list) {
+  if (still()) {      // à lire : le récit entier d'un coup
+    const out = []; for (const t of list) if (typeof t === 'string') typeof out.at(-1) === 'string' ? out[out.length - 1] += '\n\n' + t : out.push(t); else if (!t.say) out.push(t);
+    return out;
+  }
   const out = []; let run = [];
   for (const t of list) if (typeof t === 'string') run.push(t); else { out.push(...paragraphs(run), t); run = []; }
   return [...out, ...paragraphs(run)];
 }
-function speak(queue, done) { queue = joined(queue); Object.assign(speech, { queue, done, i: 0, now: null, mark: null }); if (!speech.urgent) sayNext(); }
+// Les deux voix se parlent : de temps en temps, et seulement si on peut les distinguer
+let cutShort = false, duoUsed = load('duo', []), talkedAt = 0, yieldedAt = 0, sinceTalk = 0;
+const duet = () => prefs.duo !== 'non' && !still() && twoVoices() && (teller() && natural() ? siwis.state === 'ready' && pierre.state === 'ready'
+  : !!phoneVoice(true) && phoneVoice(true) !== phoneVoice(false));
+function talk(...themes) {
+  const e = exchange(themes, duoUsed); if (!e) return [];
+  duoUsed = [...duoUsed, e[0].ex.text].slice(-60); save('duo', duoUsed); return e;
+}
+const chat = theme => { if (!duet()) return; const l = talk(theme); if (l.length) { talkedAt = Date.now(); speak(l, () => {}); } };
+const chatty = () => prefs.duo === 'souvent';
+// Un échange autour d'un récit : { avant, apres }. Une demande de parole, ou une réaction, jamais les deux.
+function around(theme, told, ask = true) {
+  sinceTalk++;
+  if (!duet() || (!chatty() && (sinceTalk < 2 || Date.now() - talkedAt < 180000) && talkedAt)) return { avant: [], apres: [] };
+  const sad = grave(told.join(' ')); if (sad) return { avant: [], apres: [] };
+  sinceTalk = 0; talkedAt = Date.now();
+  return ask && Math.random() < .4 ? { avant: talk('avant'), apres: [] } : { avant: [], apres: talk(...(told.some(t => /légende/i.test(t)) ? ['legend'] : []), theme, 'tous') };
+}
+function speak(queue, done) { queue = joined(queue); cutShort = false; Object.assign(speech, { queue, done, i: 0, now: null, mark: null }); if (!speech.urgent) sayNext(); }
 function guide(text, soft) {
   // Une annonce lointaine attend la fin de la phrase en cours
   const n = speech.now;
@@ -372,11 +453,14 @@ function guide(text, soft) {
     const t = player.currentTime, stop = n.stops.map(x => x + LEAD - .1).find(x => x > t);
     if ((stop ?? n.end + LEAD) - t < 7) { n.stop = stop ?? Infinity; speech.next = text; return; }
   }
+  // Une direction met fin au bavardage. Lointaine, elle laisse finir la réplique.
+  const it = speech.done && !speech.urgent && speech.queue[speech.i];
+  if (it?.ex) { it.ex.off = true; cutShort ||= it.ex.on; if (soft && it.ex.on) { speech.next = text; return; } }
   bookmark(); speech.next = null; speech.urgent = text; speech.token++; quiet(); sayNext();
 }
 // Barre d'avancement et animation du lecteur
 function paint() {
-  document.body.classList.toggle('speaking', !!(speech.urgent || (speech.done && !paused)));
+  document.body.classList.toggle('speaking', !still() && !!(speech.urgent || (speech.done && !paused)));
   const n = speech.done ? speech.queue.length : 0;
   $('steps').replaceChildren(...Array.from({ length: n }, (_, i) => { const e = document.createElement('i'); e.className = i < speech.i ? 'past' : i === speech.i ? 'now' : ''; return e; }));
 }
@@ -387,43 +471,57 @@ function sayNext() {
     if (paused) return;
     if (speech.i >= speech.queue.length) { const f = speech.done; speech.done = null; f?.(); paint(); return; }
   }
-  const text = urgent || speech.queue[speech.i];
+  let text = urgent || speech.queue[speech.i], item = null;
+  if (text.say) {      // réplique : abandonnée si un virage approche
+    item = text; text = item.say;
+    if (!item.ex.on && nav && pos && (!calm(nav.access || nav, pos.speed * 1.5) || !item.ex.quick && upcoming(nav.access || nav, pos.speed))) item.ex.off = true;
+    if (item.ex.off || still()) { speech.i++; return sayNext(); }
+    item.ex.on = true;
+  }
+  const second = !!urgent || item?.by === 'b';
   if (typeof text === 'object') {      // { wait: ms } ou { run: fonction }, pour le quiz
     text.run?.();
     if (token !== speech.token) return;
     setTimeout(() => { if (token === speech.token) { speech.i++; sayNext(); } }, text.wait || 0); return;
   }
-  if (!urgent) $('text').textContent = (current?.asking || text).replace(/ ([:;?!»])/g, '\u00a0$1');
+  if (item) status('— ' + text);          // le récit reste affiché
+  else if (still()) ;
+  else if (!urgent) $('text').textContent = (current?.asking || text).replace(/ ([:;?!»])/g, '\u00a0$1');
   const mark = !urgent && speech.mark?.text === text ? speech.mark : null;
   const go = () => {
     if (token !== speech.token) return;
-    if (urgent) speech.urgent = null; else { speech.i++; speech.now = speech.mark = null; }
+    if (urgent) speech.urgent = null; else { speech.i++; speech.now = null; if (!item) speech.mark = null; }
     if (speech.next) { speech.urgent = speech.next; speech.next = null; }
+    // Le récit a été coupé par une direction : la voix de la route rend la parole
+    else if (urgent && !paused && speech.done && (speech.mark || cutShort) && speech.queue.slice(speech.i).some(t => typeof t === 'string') && !current?.quiz && Date.now() - yieldedAt > (chatty() ? 45000 : 150000) && duet()) {
+      yieldedAt = Date.now(); cutShort = false; const l = talk('rend'); if (l[0]) l[0].ex.quick = true; speech.queue.splice(speech.i, 0, ...l);
+    }
     sayNext();
   };
-  const who = natural(urgent)?.id;
+  if (still()) return show(text, urgent, go);
+  const who = natural(second)?.id;
   if (who) {
     const speed = +prefs.rate, url = record(text, speed, true, who);
-    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 5).filter(t => typeof t === 'string').slice(0, 2).forEach(t => record(t, speed, false, who).catch(() => {}));
+    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 5).filter(t => typeof t === 'string' || t.say).slice(0, 2).forEach(t => record(t.say || t, speed, false, natural(t.by === 'b')?.id || who).catch(() => {}));
     // Si le calcul traîne, la voix du téléphone prend le relais : une consigne ne doit pas arriver en retard
     let over = false;
-    const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go, mark); };
+    const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go, mark, second); };
     const late = setTimeout(relay, urgent ? 2500 : 12000 + text.length * 40);
     url.then(u => {
       if (over || token !== speech.token) return clearTimeout(late);
       clearTimeout(late);
       const part = after(u, mark?.kind === 'siwis' ? mark.at : 0);
-      if (!urgent) speech.now = { text, kind: 'siwis', at: () => part.from + Math.max(0, player.currentTime - LEAD), end: part.end, stops: part.stops, stop: Infinity };
+      if (!urgent && !item) speech.now = { text, kind: 'siwis', at: () => part.from + Math.max(0, player.currentTime - LEAD), end: part.end, stops: part.stops, stop: Infinity };
       play(part.url, part.end, go, relay);
     }, relay);
     return;
   }
-  saySystem(text, urgent, token, go, mark);
+  saySystem(text, urgent, token, go, mark, second);
 }
-function saySystem(text, urgent, token, go, mark) {
+function saySystem(text, urgent, token, go, mark, second) {
   const start = mark?.kind === 'sys' ? mark.at : 0;
   let char = start;
-  if (!urgent) speech.now = { text, kind: 'sys', at: () => char };
+  if (!urgent && !speech.queue[speech.i]?.say) speech.now = { text, kind: 'sys', at: () => char };
   // Phrase par phrase : Chrome coupe les longs textes
   let at = start; const list = pieces(text.slice(start)).map(t => { const i = text.indexOf(t, at); at = i + t.length; return { t, i }; });
   const next = () => {
@@ -437,7 +535,7 @@ function saySystem(text, urgent, token, go, mark) {
     if (!synth) return;
     const u = speech.live = new SpeechSynthesisUtterance(s.t);   // référence gardée, sinon « end » peut se perdre
     u.lang = 'fr-FR'; u.rate = +prefs.rate;
-    const v = phoneVoice(urgent);
+    const v = phoneVoice(second);
     if (v) u.voice = v;
     u.onend = step;
     u.onerror = e => {
@@ -504,7 +602,8 @@ async function tell(place, hello, gem) {
   badge(kind(place)); $('photo').hidden = !place.thumb; if (place.thumb) $('photo').src = place.thumb; else $('photo').removeAttribute('src');
   credit(place.id);
   drawPlaces();
-  card(); startPart([intro, ...told, ...won]);
+  const duo = around(theme, told);
+  card(); startPart([...duo.avant, ...(still() ? [] : [intro]), ...told, ...duo.apres, ...won]);      // à lire, le titre suffit
 }
 // Votes pour un récit, réponses pour un quiz
 function card(quiz) {
@@ -547,7 +646,8 @@ function ask(question, sub = 'Quiz') {
   }));
   $('story').hidden = false; $('title').textContent = sub; $('where').textContent = tap ? 'Touchez votre réponse' : 'Répondez à voix haute';
   badge('quiz'); $('photo').hidden = true; credit(null); card(true); drawPlaces();
-  startPart([question.q, spokenChoices(choices), { wait: 6000 }, { run: reveal }, ...end]);
+  const g = duet() && Math.random() < .5 && guess(choices, good);
+  startPart([question.q, spokenChoices(choices), ...(g ? [{ wait: 3500 }, ...g.say, { wait: 2500 }] : [{ wait: still() ? 40000 : 6000 }]), { run: reveal }, ...end, ...(g ? g.after : [])]);
 }
 function quizNow() {
   // Une fois sur deux, une question sur ce qu'on vient d'entendre
@@ -564,7 +664,7 @@ function badge(name) { use($('badge').firstElementChild, name); }
 function credit(id) { $('source').hidden = !id; if (id) $('source').href = typeof id === 'string' ? `https://fr.wikipedia.org/wiki/${encodeURIComponent(id)}` : `https://fr.wikipedia.org/?curid=${id}`; }
 function startPart(list) {
   nowPlaying($('title').textContent);
-  status(current.asking ? 'À vous de jouer' : current.quiz ? 'La réponse' : 'Récit en cours');
+  status(current.asking ? 'À vous de jouer' : current.quiz ? 'La réponse' : still() ? 'À lire' : 'Récit en cours');
   $('more').disabled = !current.lazy && current.from >= current.all.length;
   speak(list, () => {
     streetQuiet = Date.now() + (current.street ? 40000 : 12000);      // après une rue, un lieu passe avant la rue suivante
@@ -584,7 +684,7 @@ $('more').onclick = async () => {
   const add = current.all.slice(current.from, current.from + 8);
   current.from += 8; $('more').disabled = !current.lazy && current.from >= current.all.length;
   // Si le récit n'est pas fini, la suite s'ajoute derrière, sans l'interrompre
-  if (speech.done) { speech.queue.push(...paragraphs(add)); paint(); } else startPart(add);
+  if (speech.done && !still()) { speech.queue.push(...paragraphs(add)); paint(); } else startPart(add);
 };
 $('next').onclick = () => {
   run++; busy = false; hush(); if (paused) setPaused(false);
@@ -681,7 +781,8 @@ async function street() {
   sinceQuiz++; lastStreet = Date.now(); const won = collect('sign');
   $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = 'Le nom de la rue';
   badge('sign'); $('photo').hidden = true; credit(found.id); drawPlaces();
-  card(); startPart([`${s.name}.`, ...found.all.slice(0, n), ...won]);
+  const said = found.all.slice(0, n), duo = found.id ? around('sign', said, false) : { apres: [] };
+  card(); startPart([...(still() ? [] : [`${s.name}.`]), ...said, ...duo.apres, ...won]);
   return true;
 }
 async function newCommune() {
@@ -714,6 +815,7 @@ async function tellStop(p) {
 // Le cœur : faut-il raconter quelque chose maintenant ?
 async function think() {
   if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav.access || nav, pos.speed))) return;
+  if (still() && tooFast) return status('Vous allez trop vite pour lire. Les récits attendent que vous marchiez.');
   const id = run;
   if (prefs.rues === 'oui' && !(pos.accuracy > 300)) refreshNet();
   if (stopNow()) return;
@@ -747,6 +849,7 @@ async function think() {
       const p = pick(places, pos, pos.heading, 10000, heard, taste); if (p) return await tell(p);
     }
     status(rare() ? 'Rien d’exceptionnel par ici. Je guette la prochaine histoire.' : 'Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
+    if (mode === 'gps' && Math.min(Date.now() - toldAt, Date.now() - talkedAt) > 420000) chat('silence');
   } catch (e) { if (id === run) { offline(e); await instead(); } }
   finally { if (id === run) busy = false; }
 }
@@ -755,7 +858,9 @@ setInterval(think, 3000);
 // ---------- Position ----------
 function moved(p) {
   const first = !pos;
-  pos = p; me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
+  if (mode === 'gps') { const v = p.speed || 0; rushed = v > 4.5 ? Math.min(8, rushed + 1) : v < 2.5 ? Math.max(0, rushed - 2) : rushed; tooFast = tooFast ? rushed > 0 : rushed >= 6; }
+  pos = p; if (still() !== wasStill) switchStill();
+   me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
   face(p.heading);
   if (nav) navigate();
   // Sur l'itinéraire, la route elle-même donne la direction, sauf si l'on roule à contresens
@@ -821,7 +926,7 @@ function navigate() {
   const left = nav.total - nav.m;
   if (left < 25 && nav.off < 50) {
     guide(dest.loop ? dest.closed ? 'Vous êtes de retour au départ. Belle balade !' : 'Vous êtes au bout du sentier.' : `Vous êtes à destination : ${dest.title}.`); endNav();
-    status('Vous êtes à destination. Les récits continuent.'); return;
+    status('Vous êtes à destination. Les récits continuent.'); if (!speech.done) chat('arrivee'); return;
   }
   if (nav.loop) {          // une balade ne se recalcule pas : on y revient
     const lost = nav.off > Math.max(60, pos.accuracy || 0);
@@ -937,7 +1042,8 @@ function start(kind) {
   openSound(); nowPlaying('Aventuroad');
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   const hi = nav || kind === 'demo' ? go() : 'C’est parti, sans destination.';
-  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural(true) ? ' ' : hi); u.lang = 'fr-FR'; const v = phoneVoice(true); if (natural(true)) u.volume = 0; else if (v) u.voice = v; synth.speak(u); }
+  wasStill = still(); rushed = 0; tooFast = false; shown = null;
+  if (synth && !still()) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural(true) ? ' ' : hi); u.lang = 'fr-FR'; const v = phoneVoice(true); if (natural(true)) u.volume = 0; else if (v) u.voice = v; synth.speak(u); }
   $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
   panel(prefs.panel === 'petit'); facing = null; recenter();
   setPaused(false); if (natural(true) && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée
@@ -1144,7 +1250,7 @@ $('wtrails').onclick = async () => {
 };
 function takeWalk(n, stops, move, about) {
   if (mode) stop();
-  endNav(); prefs.move = move; save('prefs', prefs); for (const m of document.querySelectorAll('#moves input')) m.checked = m.value === move;
+  endNav(); prefs.move = move; save('prefs', prefs); for (const m of document.querySelectorAll('#moves input')) m.checked = m.value === move; stillUI();
   const k = n.total / (n.length || n.total);
   nav = Object.assign(n, { loop: true, stops: stops.map(s => ({ ...s, at: s.at * k })) }); dest = { ...about, ...n.path.at(-1), loop: true };
   line.setLatLngs(nav.path); $('results').hidden = $('search').hidden = true;
@@ -1209,29 +1315,33 @@ function missingVoice() {
   const v = teller(); if (!v) return null;
   return [v, ...(twoVoices() ? [other(v)] : [])].find(x => (x.state === 'loading' && (x === v || !installed(x))) || x.state === 'failed' || (x.state === 'off' && (!installed(x) || risky(x)))) || null;
 }
+// Rien d'installé : un seul bouton pour les deux voix
+const bothMissing = v => v === teller() && twoVoices() && !installed(v) && !installed(other(v));
+let both = false;
 function siwisUI() {
   const v = missingVoice(), road = v && v !== teller(), b = $('getsiwis'), t = $('siwistext'), man = v?.sex === 'm' ? 'd’homme' : 'de femme';
   $('siwis').hidden = !v; if (!v) return;
   b.hidden = v.state === 'loading'; $('nosiwis').hidden = !road || b.hidden; $('siwis').classList.toggle('duo', !$('nosiwis').hidden); $('siwisbar').style.width = v.state === 'loading' ? v.progress + '%' : 0;
   t.textContent = v.state === 'loading' ? (v.progress < 100 ? `Voix de ${v.name} : ${v.progress} %. Gardez l’application ouverte.` : `Voix de ${v.name} : préparation…`)
     : v.state === 'failed' ? `La voix de ${v.name} n’a pas pu s’installer. ${road ? 'La route garde la voix des récits.' : 'Une autre voix la remplace.'}`
+    : bothMissing(v) ? `Deux voix naturelles : ${v.name} raconte, ${other(v).name} guide. ${weight(v) + other(v).mo} Mo, en wifi si possible.`
     : road ? `Pour la route, une voix ${man} : ${v.name}. ${weight(v)} Mo, en wifi si possible.` : `Une voix ${man} plus naturelle : ${v.name}. ${weight(v)} Mo, en wifi si possible.`;
   b.textContent = v.state === 'failed' ? 'Réessayer' : 'Installer';
 }
 // Voix déjà installées : chargées l'une après l'autre, pour ménager la mémoire
 function wakeVoices() {
   siwisUI(); const v = teller(); if (!v || siwis.state === 'loading' || pierre.state === 'loading') return;
-  const x = [v, ...(twoVoices() ? [other(v)] : [])].find(x => x.state === 'off' && installed(x) && !risky(x));
+  const x = [v, ...(twoVoices() ? [other(v)] : [])].find(x => x.state === 'off' && (installed(x) || both && v.state === 'ready') && !risky(x));
   if (x) loadVoice(x);
 }
 siwis.onchange = pierre.onchange = wakeVoices;
-$('getsiwis').onclick = () => { const v = missingVoice(); navigator.storage?.persist?.().catch(() => {}); if (v) loadVoice(v); };
+$('getsiwis').onclick = () => { const v = missingVoice(); navigator.storage?.persist?.().catch(() => {}); if (v) { both ||= bothMissing(v); loadVoice(v); } };
 $('nosiwis').onclick = () => { prefs.roadvoice = $('roadvoice').value = 'meme'; save('prefs', prefs); siwisUI(); };
 wakeVoices();
 
 for (const m of document.querySelectorAll('#moves input')) {
   m.checked = m.value === prefs.move;
-  m.onchange = () => { prefs.move = m.value; save('prefs', prefs); if (dest?.loop && !mode) endNav(); else if (dest && !mode) { nav = null; drawRoute(true); } };
+  m.onchange = () => { prefs.move = m.value; save('prefs', prefs); stillUI(); if (dest?.loop && !mode) endNav(); else if (dest && !mode) { nav = null; drawRoute(true); } };
 }
 function panel(small) { $('sheet').scrollTop = 0; document.body.classList.toggle('mini', small); $('grip').setAttribute('aria-expanded', !small); }
 const isSmall = () => document.body.classList.contains('mini');
@@ -1581,13 +1691,13 @@ $('live').onsubmit = async e => {
 };
 $('liveout').onclick = () => { liveKey = ''; localStorage.removeItem('tomtom'); drawFlow(); liveUI('Clé retirée de ce téléphone.'); };
 liveUI();
-for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice', 'roadvoice', 'cross', 'ours', 'famquiz']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice', 'roadvoice', 'duo', 'signal', 'cross', 'ours', 'famquiz']) {
   if (k !== 'voice') $(k).value = prefs[k];
-  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice' || k === 'roadvoice') wakeVoices(); if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
+  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence' || k === 'signal') openSound(); if (k === 'voice' || k === 'roadvoice') wakeVoices(); if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 30; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 31; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };

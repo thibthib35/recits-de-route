@@ -1,6 +1,6 @@
 // Garde l'application (pas les cartes ni les récits) disponible sans réseau.
-const CACHE = 'recits-v30';
-const FILES = ['./', 'style.css', 'app.js', 'core.js', 'streets.js', 'noms.js', 'demo.js', 'nav.js', 'routes.js', 'traffic.js', 'family.js', 'move.js', 'siwis.js', 'quiz.js', 'data/gems.json', 'collection.js', 'voice/text.js', 'voice/worker.js', 'voice/ort.wasm.min.mjs', 'voice/ort-wasm-simd-threaded.mjs', 'voice/piper_phonemize.js', 'icon.svg', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
+const CACHE = 'recits-v31';
+const FILES = ['./', 'style.css', 'app.js', 'core.js', 'streets.js', 'noms.js', 'duo.js', 'demo.js', 'nav.js', 'routes.js', 'traffic.js', 'family.js', 'move.js', 'siwis.js', 'quiz.js', 'data/gems.json', 'collection.js', 'voice/text.js', 'voice/worker.js', 'voice/ort.wasm.min.mjs', 'voice/ort-wasm-simd-threaded.mjs', 'voice/piper_phonemize.js', 'icon.svg', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
   'vendor/figtree.woff2'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); });
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim().then(() => caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('recits-') && n !== CACHE).map(n => caches.delete(n)))))));
