@@ -6,7 +6,7 @@ import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
-import { HOME, pack as packMove, unpack, restore } from './move.js';
+import { HOME, pack as packMove, unpack, explain, restore } from './move.js';
 import { DB, family, readCode, showCode, members, stories } from './family.js';
 
 const $ = id => document.getElementById(id);
@@ -998,10 +998,12 @@ $('openmove').onclick = () => $('move').showModal();
 $('copylog').onclick = async () => {
   try { await navigator.clipboard.writeText(packMove(load)); $('copylog').textContent = 'Carnet copié'; } catch { $('copylog').textContent = 'Copie refusée, réessayez'; }
 };
-$('take').onsubmit = e => {
+$('take').onsubmit = async e => {
   e.preventDefault();
-  const data = unpack($('taken').value);
-  if (!data) { $('takestate').textContent = 'Je ne reconnais pas ce texte. Recopiez votre carnet depuis l’ancienne application.'; return; }
+  let pasted = $('taken').value;
+  if (!pasted.trim()) try { pasted = await navigator.clipboard.readText(); } catch { $('takestate').textContent = 'Touchez longuement le cadre, puis Coller.'; return; }       // cadre vide : on lit ce qui a été copié
+  const data = unpack(pasted);
+  if (!data) { $('takestate').textContent = explain(pasted); $('taken').value = ''; return; }
   const n = restore(data, load, save);
   $('takestate').textContent = `Carnet repris : ${n} lieu${n > 1 ? 'x' : ''}.`;
   setTimeout(() => location.reload(), 1500);

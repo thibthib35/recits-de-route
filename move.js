@@ -12,12 +12,21 @@ export function pack(load) {
 export function unpack(pasted) {
   const s = String(pasted), i = s.indexOf(MARK);
   if (i < 0) return null;
-  let o; try { o = JSON.parse(s.slice(i + MARK.length).trim()); } catch { return null; }
+  const body = s.slice(i + MARK.length).trim();
+  let o; try { o = JSON.parse(body); } catch { try { o = JSON.parse(body.replace(/[“”«»„]\s?/g, '"')); } catch { return null; } }     // guillemets changés par une note ou une messagerie
   if (!plain(o) || !Array.isArray(o.log)) return null;
   const out = { log: o.log.filter(e => plain(e) && Number.isInteger(e.id) && typeof e.title === 'string' && Number.isFinite(e.at)).slice(0, 500)
     .map(e => ({ id: e.id, title: text(e.title, 200), description: text(e.description, 300), at: e.at, ...(Number.isFinite(e.lat) && Number.isFinite(e.lon) && { lat: e.lat, lon: e.lon }) })) };
   for (const k of KEEP) if (LISTS.includes(k) ? Array.isArray(o[k]) : plain(o[k])) out[k] = o[k];
   return out;
+}
+// Dit ce qui a été collé à la place du carnet
+export function explain(pasted) {
+  const s = String(pasted).trim();
+  if (!s) return 'Rien à coller. Dans l’ancienne application, touchez Déménager, puis Copier mon carnet.';
+  if (s.includes(MARK)) return 'Le carnet est arrivé abîmé ou coupé. Recopiez-le, puis collez-le ici directement, sans passer par une note ou un message.';
+  if (/famille=/.test(s) || /^[a-z0-9]{4}([ -]?[a-z0-9]{4}){3}$/i.test(s)) return 'C’est le code du groupe famille. Il se colle dans Carnet, puis Famille.';
+  return `Ce n’est pas le carnet : le texte collé commence par « ${s.slice(0, 30)}${s.length > 30 ? '…' : ''} ». Dans l’ancienne application, touchez Déménager, puis Copier mon carnet, et revenez coller ici sans rien copier d’autre.`;
 }
 // Les deux carnets sont réunis ; pour le reste, ce qui arrive remplace
 export function restore(data, load, save) {
