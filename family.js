@@ -1,7 +1,7 @@
 // Groupe famille : les histoires entendues par chacun, réunies dans un carnet et sur une carte.
 // On partage des lieux racontés et le jour, jamais la position des personnes. Le code du groupe sert de clé :
 // lui seul permet de lire ou d'écrire (règles d'accès : famille/regles.json).
-export const DB = '';             // adresse de la base Firebase ; vide : la fonction reste cachée
+export const DB = 'https://aventuroad-default-rtdb.europe-west1.firebasedatabase.app';      // adresse de la base Firebase ; vide : la fonction est cachée
 const LETTERS = 'abcdefghijkmnpqrstuvwxyz23456789';       // ni l, ni o, ni 0, ni 1 : on les confond
 const random = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => LETTERS[b % 32]).join('');
 export const newCode = () => random(16);
