@@ -2,6 +2,7 @@ import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, 
 import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
 import { streetsNear, knownName, knownKind, streetQuestion, wittyName, person, isPerson, overpassQuery, readOverpass } from './streets.js';
+import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
 import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
@@ -22,7 +23,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', cross: 'oui', ours: 'oui', famquiz: 'oui', ...load('prefs', {}) };
+const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', cross: 'oui', ours: 'oui', famquiz: 'oui', avoid: '', ...load('prefs', {}) };
 prefs.len = lengthOf(prefs.len);
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
@@ -58,6 +59,7 @@ let watchId = null, simTimer = null, lock = null;
 // home : accueil illustré ; plan : itinéraire prêt ; drive : en route
 const view = () => {
   document.body.dataset.view = mode ? 'drive' : dest ? 'plan' : 'home';
+  $('plan').hidden = !dest || !!mode || demoDest; if (dest && !mode) drawPlan();
   $('go').querySelector('span').textContent = dest ? 'Démarrer' : 'Partir sans destination';
 };
 const use = (svg, name, flip) => { svg.firstElementChild.setAttribute('href', `#i-${name}`); svg.style.transform = flip ? 'scaleX(-1)' : ''; };
@@ -68,6 +70,7 @@ const map = L.map('map', { zoomControl: false }).setView([46.8, 2.4], 6);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© contributeurs OpenStreetMap' }).addTo(map);
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const dots = L.layerGroup().addTo(map);
+const flags = L.layerGroup().addTo(map);       // étapes prévues, numérotées
 const line = L.polyline([], { color: '#2458e6', weight: 7, opacity: .9 }).addTo(map);
 // Notre pastille : voiture, vélo ou marcheur, toujours droit ; la pointe autour montre la direction
 const meIcon = () => L.divIcon({ className: 'me', html: `<i class="dir" hidden></i><svg class="i"><use href="#i-${prefs.move}"/></svg>`, iconSize: [48, 48] });
@@ -558,11 +561,26 @@ async function newCommune() {
   await tell(p, `Vous êtes à ${c.name}.`); return true;
 }
 
+// Étapes prévues d'une balade ou d'un détour : leur histoire est gardée pour le bon endroit
+const unplanned = list => { const s = nav?.stops?.filter(s => !s.told && s.at > nav.m); return s?.length ? list.filter(p => !s.some(x => x.place.id === p.id)) : list; };
+function stopNow() {
+  const lead = Math.max(45, (pos.speed || 0) * 40), s = nav?.stops?.find(s => !s.told && nav.off < 120 && nav.m >= s.at - lead && nav.m < s.at + lead * 2 + 150);
+  if (!s) return false;
+  s.told = true; tellStop(s.place); return true;
+}
+async function tellStop(p) {
+  const id = ++run; busy = true;
+  try {
+    const parts = p.texts ? p : rare() ? await findRemarkable(p) : null;
+    if (id === run) await tell(places.find(x => x.id === p.id) || p, null, parts);
+  } catch (e) { if (id === run) { busy = false; offline(e); } }
+}
 // Le cœur : faut-il raconter quelque chose maintenant ?
 async function think() {
   if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav, pos.speed))) return;
   const id = run;
   if (prefs.rues === 'oui' && !(pos.accuracy > 300)) refreshNet();
+  if (stopNow()) return;
   if (Date.now() >= quietUntil && familyNow()) return;
   busy = true;
   try {
@@ -574,15 +592,15 @@ async function think() {
     if (id !== run || Date.now() < quietUntil || Date.now() < retryAt) return;
     if (prefs.quiz !== 'non' && sinceQuiz >= 4) return quizNow();
     if (rare()) {
-      const g = pickGem(gems, pos, pos.heading, gemRadius(), heard, taste)
-        || (owed || Date.now() - toldAt > 300000) && pickGem(gems, pos, pos.heading, WIDE, heard, taste);
+      const g = pickGem(unplanned(gems), pos, pos.heading, gemRadius(), heard, taste)
+        || (owed || Date.now() - toldAt > 300000) && pickGem(unplanned(gems), pos, pos.heading, WIDE, heard, taste);
       if (g) return await tell(places.find(p => p.id === g.id) || g, null, g);
     }
     for (const radius of new Set([searchRadius(pos.speed), 10000])) {
       const stale = !fetchedAt || fetchedRadius < radius || distance(fetchedAt, pos) > fetchedRadius / 4 || Date.now() - fetchedTime > 3600e3;
       if (stale) await refreshPlaces(radius);
       if (id !== run) return;
-      const p = pick(rare() ? places.filter(p => !dull.has(p.id)) : places, pos, pos.heading, radius, heard, taste);
+      const p = pick(unplanned(rare() ? places.filter(p => !dull.has(p.id)) : places), pos, pos.heading, radius, heard, taste);
       if (p && rare()) {
         // Lit les articles un par un, sans insister auprès de Wikipédia ; se tait si rien n'étonne
         reads = reads.filter(t => Date.now() - t < 300000);
@@ -627,8 +645,17 @@ function navigate() {
   progress(nav, pos);
   const left = nav.total - nav.m;
   if (left < 25 && nav.off < 50) {
-    guide(`Vous êtes à destination : ${dest.title}.`); endNav();
+    guide(dest.loop ? dest.closed ? 'Vous êtes de retour au départ. Belle balade !' : 'Vous êtes au bout du sentier.' : `Vous êtes à destination : ${dest.title}.`); endNav();
     status('Vous êtes à destination. Les récits continuent.'); return;
+  }
+  if (nav.loop) {          // une balade ne se recalcule pas : on y revient
+    const lost = nav.off > Math.max(60, pos.accuracy || 0);
+    if (lost && !nav.joined) return banner('⚑', km(nav.off), 'Rejoignez le tracé', dest.title);
+    astray = lost ? astray + 1 : 0; if (!lost) { nav.joined = true; nav.warned = false; }
+    if (astray >= 3) {
+      if (!nav.warned) { nav.warned = true; guide('Vous vous éloignez de la balade. Regardez la carte pour y revenir.'); }
+      return banner('↺', km(nav.off), 'Vous avez quitté la balade', 'Revenez vers le tracé bleu');
+    }
   }
   // Trois positions de suite hors du tracé avant de recalculer : le GPS saute parfois
   astray = nav.off > Math.max(45, pos.accuracy || 0) ? astray + 1 : 0;
@@ -640,12 +667,13 @@ function navigate() {
   const s = nextStep(nav), secs = nav.duration * left / nav.total;
   const arrival = new Date(Date.now() + secs * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   if (s) banner(arrow(s), km(Math.max(0, s.at - nav.m)), s.text[0].toUpperCase() + s.text.slice(1), `Reste ${km(left)}, ${hm(secs)}. Arrivée à ${arrival}`);
+  else if (nav.loop) banner('↑', '', nav.steps.length ? 'Continuez' : 'Suivez le tracé et les balises', `Reste ${km(left)}, ${hm(secs)}`);
   const t = announce(nav, pos.speed);
   if (t) guide(t, nextStep(nav)?.said === 1);
   else if (natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
 }
 function endNav() {
-  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]);
+  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]); flags.clearLayers();
   $('trip').hidden = true; $('search').hidden = false; view();
 }
 
@@ -731,7 +759,7 @@ function start(kind) {
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : hi); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
   $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
   setPaused(false); if (natural() && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée $('search').hidden = !!nav;
-  if (nav) { nav.m = 0; nav.steps.forEach(x => { x.said = 0; }); map.setZoom(16); }
+  if (nav) { nav.m = 0; nav.joined = nav.warned = false; nav.steps.forEach(x => { x.said = 0; }); nav.stops?.forEach(s => { s.told = false; }); map.setZoom(16); }
   if (kind === 'gps') {
     status('Je cherche votre position…');
     started = watchAt = Date.now(); fixAt = 0; sharp = true; vague = false; firstFix(started);
@@ -748,7 +776,7 @@ function stop() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; clearInterval(gpsTimer); clearInterval(simTimer); lock?.release(); lock = null;
   openSound(); nowPlaying('Aventuroad'); me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
-  if (!nav) line.setLatLngs([]);
+  if (!nav) line.setLatLngs([]); $('search').hidden = !!dest?.loop;
   $('recenter').hidden = true; $('player').hidden = true; $('welcome').hidden = false; view();
 }
 $('go').onclick = () => start('gps');
@@ -774,7 +802,7 @@ $('search').onsubmit = async e => {
     $('results').replaceChildren(...found.map(p => {
       const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small');
       b.textContent = p.title; s.textContent = p.description; b.append(s);
-      b.onclick = () => { dest = p; nav = null; demoDest = false; $('results').hidden = true; $('dest').value = ''; drawRoute(true); };
+      b.onclick = () => { dest = p; nav = null; detour = 0; $('detour').value = '0'; demoDest = false; $('results').hidden = true; $('dest').value = ''; drawRoute(true); };
       li.append(b); return li;
     }));
   } catch { showNote('La recherche a échoué. Vérifiez le réseau.'); }
@@ -789,14 +817,148 @@ let fix = null;       // dernière position obtenue par une demande simple
 const locate = () => new Promise((ok, no) => navigator.geolocation
   ? navigator.geolocation.getCurrentPosition(g => { fix = { g, at: Date.now() }; ok({ lat: g.coords.latitude, lon: g.coords.longitude }); }, no, { timeout: 15000, maximumAge: 60000 }) : no());
 
+// Calcule un itinéraire ; pour éviter péages ou autoroutes, un autre service est interrogé
+let avoidFailed = false;
+async function route(points, move = prefs.move) {
+  if (move === 'car' && prefs.avoid && !demoDest && !avoidFailed) {
+    try { const d = await getJSON(valhalla(points, prefs.avoid)); if (d.routes?.[0]) return d.routes[0]; } catch { /* repli ci-dessous */ }
+    avoidFailed = true; toast('Impossible d’éviter péages ou autoroutes cette fois. Itinéraire habituel.');
+  }
+  const d = await getJSON(`${ROUTERS[move]}${points.map(p => `${p.lon},${p.lat}`).join(';')}?overview=full&geometries=geojson&steps=true`);
+  return Object.assign(d.routes[0], { snapped: d.waypoints?.map(w => w.distance) });
+}
+let detour = 0;
+// Tout le tracé sous le bandeau, une fois la page redessinée
+function fitLine() {
+  requestAnimationFrame(() => {
+    if (mode || !line.getLatLngs().length) return;
+    map.invalidateSize({ pan: false }); const box = $('map').getBoundingClientRect(), top = Math.max(20, $('trip').getBoundingClientRect().bottom - box.top);
+    map.fitBounds(line.getBounds(), { paddingTopLeft: [28, Math.min(top + 22, box.height * .72)], paddingBottomRight: [28, 34] });
+  });
+}
+function drawFlags() {
+  flags.clearLayers();
+  nav?.stops?.forEach((s, i) => L.marker(s.place, { icon: L.divIcon({ className: 'stopno', html: String(i + 1), iconSize: [30, 30] }), title: s.place.title, alt: s.place.title, zIndexOffset: 400 }).addTo(flags));
+  if (!mode) drawPlan();
+}
+function drawPlan() {
+  $('avoidrow').hidden = prefs.move !== 'car' || !!dest?.loop; $('detourrow').hidden = prefs.move === 'foot' || !!dest?.loop;
+  $('planstops').replaceChildren(...(nav?.stops || []).map(s => el('li', '', s.place.title)));
+  $('shareloop').hidden = !dest?.loop || !fam.me || dest.shared;
+}
+$('detour').onchange = () => { detour = +$('detour').value; nav = null; drawRoute(true); };
+$('avoid').value = prefs.avoid;
+$('avoid').onchange = () => { prefs.avoid = $('avoid').value; save('prefs', prefs); nav = null; drawRoute(true); };
+
+// ---------- Balades ----------
+let hunt = 0;           // change à chaque recherche : annule les réponses en retard
+$('openwalk').onclick = () => { $('wmove').value = prefs.move === 'bike' ? 'bike' : 'foot'; $('walk').showModal(); };
+$('walk').addEventListener('close', () => { hunt++; });
+$('wmove').onchange = $('wtime').onchange = $('wfrom').oninput = () => { hunt++; $('wlist').replaceChildren(); $('wstate').textContent = ''; };
+async function walkStart() {
+  const q = $('wfrom').value.trim();
+  if (!q) { $('wstate').textContent = 'Je cherche votre position…'; return pos && mode === 'gps' ? { lat: pos.lat, lon: pos.lon, title: '' } : { ...await locate(), title: '' }; }
+  $('wstate').textContent = 'Je cherche le départ…';
+  const p = readPlaces(await getJSON(PHOTON + new URLSearchParams({ q, lang: 'fr', limit: 1 })))[0];
+  if (!p) throw Object.assign(new Error(), { say: 'Départ introuvable. Essayez avec le nom de la ville.' });
+  return p;
+}
+const walkFail = e => { $('wstate').textContent = e?.say || (e?.code ? 'Position introuvable. Écrivez plutôt un lieu de départ.' : 'Pas de réponse. Vérifiez le réseau et réessayez.'); };
+function walkItem(title, sub, go) { const li = el('li'), b = el('button', '', title); b.type = 'button'; b.append(el('small', '', sub)); b.onclick = go; li.append(b); $('wlist').append(li); return b; }
+$('walkform').onsubmit = async e => {
+  e.preventDefault();
+  const id = ++hunt, move = $('wmove').value, meters = PACE[move] * $('wtime').value; $('wlist').replaceChildren();
+  try {
+    const from = await walkStart(); if (id !== hunt) return;
+    $('wstate').textContent = 'Je cherche des histoires autour…';
+    const reach = Math.min(10000, Math.round(meters * .36)), pool = new Map();
+    try {
+      const d = await wiki({ ...PROPS, generator: 'geosearch', ggscoord: `${from.lat}|${from.lon}`, ggsradius: Math.max(500, reach), ggslimit: 50 });
+      for (const p of (d.query?.pages || []).map(toPlace)) if (p && walkable(p) && p.length > 2500 && !dull.has(p.id)) pool.set(p.id, { ...p, value: (p.length > 8000 ? 1.4 : 1) * (heard.has(p.id) ? .4 : 1) });
+    } catch { /* restent les histoires de l'application */ }
+    for (const g of gems) if (distance(from, g) < reach) pool.set(g.id, { ...g, value: heard.has(g.id) ? 1 : 3 });
+    if (id !== hunt) return;
+    $('wstate').textContent = 'Je trace les boucles…';
+    let found = 0;
+    for (const l of loops(from, [...pool.values()], meters)) {
+      let points = l.points, r = null;
+      for (let i = 0; i < 4 && points; i++) {
+        const t = await route([from, ...points, from], move); if (id !== hunt) return;
+        // Un lieu loin de tout chemin (île, autre rive) n'est pas une étape
+        const far = points.filter((p, i) => t.snapped?.[i + 1] > 200);
+        if (far.length) { points = points.filter(p => !far.includes(p)); if (!points.length) break; continue; }
+        if (t.distance > meters * 1.25) { points = lighten(from, points); continue; }
+        r = t; break;
+      }
+      if (!r || r.distance < meters * .4) continue;
+      found++;
+      // Position de chaque étape sur la boucle : fin de chaque tronçon
+      const stops = []; let at = 0;
+      points.forEach((p, i) => { at += r.legs[i].distance; if (p.id) stops.push({ place: p, at }); });
+      const n = stops.length, names = stops.map(s => s.place.title).join(', ');
+      walkItem(`${km(r.distance)}, ${hm(r.duration)}`, n ? `${n} étape${n > 1 ? 's' : ''} : ${names}` : 'Sans étape prévue : les histoires viendront en chemin', () => takeWalk(prepare(r), stops, move, { closed: true, title: `Balade de ${km(r.distance)}`, near: from.title }));
+    }
+    if (id === hunt) $('wstate').textContent = found ? 'Choisissez votre boucle :' : 'Aucune boucle correcte ici. Essayez une autre durée ou un autre départ.';
+  } catch (e) { if (id === hunt) walkFail(e); }
+};
+$('wtrails').onclick = async () => {
+  const id = ++hunt, move = $('wmove').value; $('wlist').replaceChildren();
+  try {
+    const from = await walkStart(); if (id !== hunt) return;
+    $('wstate').textContent = 'Je cherche les sentiers balisés…';
+    const list = readTrails(await getJSON(OVERPASS + encodeURIComponent(trailsQuery(from, move === 'bike')))); if (id !== hunt) return;
+    $('wstate').textContent = list.length ? 'À moins de cinq kilomètres :' : 'Aucun sentier balisé connu à moins de cinq kilomètres.';
+    for (const t of list) walkItem(t.name, t.km ? `${String(t.km).replace('.', ',')} km` : 'Longueur non précisée', async () => {
+      const id = ++hunt; $('wstate').textContent = `Je charge ${t.name}…`;
+      try {
+        const { path, part } = readTrail(await getJSON(OVERPASS + encodeURIComponent(trailQuery(t.id)))); if (id !== hunt) return;
+        if (path.length < 2 || part < .8) { $('wstate').textContent = 'Ce sentier est incomplet sur la carte. Choisissez-en un autre.'; return; }
+        const { closed, route: r } = trail(path, from); if (move === 'bike') r.duration = r.distance / PACE.bike * 3600;
+        takeWalk(prepare(r), [], move, { closed, title: t.name, near: '' });
+      } catch (e) { if (id === hunt) walkFail(e); }
+    });
+  } catch (e) { if (id === hunt) walkFail(e); }
+};
+function takeWalk(n, stops, move, about) {
+  if (mode) stop();
+  endNav(); prefs.move = move; save('prefs', prefs); for (const m of document.querySelectorAll('#moves input')) m.checked = m.value === move;
+  const k = n.total / (n.length || n.total);
+  nav = Object.assign(n, { loop: true, stops: stops.map(s => ({ ...s, at: s.at * k })) }); dest = { ...about, ...n.path.at(-1), loop: true };
+  line.setLatLngs(nav.path); $('results').hidden = $('search').hidden = true;
+  banner('⚑', '', dest.title, `${km(nav.total)}, ${hm(nav.duration)}. Touchez Démarrer pour partir`); drawFlags();
+  $('walk').close(); fitLine();
+}
+$('shareloop').onclick = () => {
+  const names = nav.stops.map(s => s.place.title), list = names.length > 1 ? names.slice(0, -1).join(', ') + ' et ' + names.at(-1) : names[0];
+  fam.write({ title: `${dest.title}${dest.near ? ' à ' + dest.near : ''}`.slice(0, 100), lat: nav.path[0].lat, lon: nav.path[0].lon,
+    text: `Une balade ${prefs.move === 'bike' ? 'à vélo' : 'à pied'} d’environ ${km(nav.total).replace(' km', ' kilomètres').replace(/ m$/, ' mètres')}${dest.closed ? ', qui revient au départ' : ''}.${list ? ` Elle passe par ${list}.` : ''}` });
+  dest.shared = true; drawPlan(); toast('Balade ajoutée au carnet de famille'); fam.sync().catch(() => {});
+};
+
 async function drawRoute(fit) {
+  if (dest.loop) return;
+  avoidFailed = false;
   const id = ++routing, target = dest; reroutedAt = Date.now();
   if (fit) banner('…', '', target.title, 'Calcul de l’itinéraire');
   try {
     const from = demoDest ? DEMO[0] : pos || await locate();
-    const d = await getJSON(`${ROUTERS[prefs.move]}${from.lon},${from.lat};${target.lon},${target.lat}?overview=full&geometries=geojson&steps=true`);
+    const keep = !fit && nav?.stops?.filter(s => !s.told && s.at > nav.m) || [];
+    let fresh = prepare(await route([from, ...keep.filter(s => s.via).map(s => s.place), target])), stops = keep;
     if (id !== routing) return;
-    nav = prepare(d.routes[0]); astray = 0; line.setLatLngs(nav.path);
+    if (fit && detour && prefs.move !== 'foot' && !demoDest) {
+      const base = fresh; stops = detours(base, gems.filter(g => !heard.has(g.id)), detour, prefs.move === 'bike' ? 4 : 14);
+      // Le vrai temps se connaît après calcul : on retire l'étape la plus coûteuse tant que le détour est trop long
+      for (let i = 0; stops.some(s => s.via); i++) {
+        const r = prepare(await route([from, ...stops.filter(s => s.via).map(s => s.place), target]));
+        if (id !== routing) return;
+        if (r.duration - base.duration <= detour * 1.2) { fresh = r; break; }
+        if (i === 4) { stops = stops.filter(s => !s.via); break; }
+        const worst = stops.filter(s => s.via).sort((a, b) => b.cost - a.cost)[0]; stops = stops.filter(s => s !== worst);
+      }
+      fresh.extra = fresh.duration - base.duration;
+    }
+    nav = fresh; if (stops.length) { const pts = sample(nav, 150); nav.stops = stops.map(s => ({ ...s, at: project(pts, s.place).m })).sort((a, b) => a.at - b.at); }
+    astray = 0; line.setLatLngs(nav.path); drawFlags();
     if (mode) {
       $('search').hidden = true;
       if (fit) guide(`En route vers ${target.title}.`);
@@ -804,7 +966,8 @@ async function drawRoute(fit) {
       if (mode === 'demo') simulate(nav.path); else navigate();
     } else {
       banner('⚑', '', target.title, `${km(nav.total)}, ${hm(nav.duration)}. Touchez Démarrer pour partir`);
-      map.fitBounds(line.getBounds(), { padding: [40, 70] });
+      if (detour && !avoidFailed) toast(nav.stops?.length ? `${nav.stops.length} histoire${nav.stops.length > 1 ? 's' : ''} prévue${nav.stops.length > 1 ? 's' : ''}, ${hm(nav.extra)} de plus` : 'Aucune histoire à si petit détour');
+      fitLine();
     }
   } catch {
     if (id !== routing) return;
@@ -812,7 +975,7 @@ async function drawRoute(fit) {
     else if (!nav) banner('!', '', target.title, 'Itinéraire indisponible. Vérifiez le réseau et la position.');
   }
 }
-$('clear').onclick = () => { endNav(); if (mode === 'demo') { clearInterval(simTimer); pos.speed = 0; } };
+$('clear').onclick = () => { endNav(); $('search').hidden = false; if (mode === 'demo') { clearInterval(simTimer); pos.speed = 0; } };
 
 // ---------- Carnet et réglages ----------
 // ---------- Voix naturelle ----------
@@ -832,7 +995,7 @@ if (installed() && prefs.voice === '' && !risky()) loadSiwis();
 
 for (const m of document.querySelectorAll('#moves input')) {
   m.checked = m.value === prefs.move;
-  m.onchange = () => { prefs.move = m.value; save('prefs', prefs); if (dest && !mode) { nav = null; drawRoute(true); } };
+  m.onchange = () => { prefs.move = m.value; save('prefs', prefs); if (dest?.loop && !mode) endNav(); else if (dest && !mode) { nav = null; drawRoute(true); } };
 }
 $('grip').onclick = () => { const mini = document.body.classList.toggle('mini'); $('grip').setAttribute('aria-expanded', !mini); };
 $('silencerow').hidden = !IOS;

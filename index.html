@@ -51,8 +51,11 @@
     <p id="notice" role="alert" hidden></p>
     <fieldset id="moves"><legend class="sr">Je me déplace</legend>
       <label><input type="radio" name="move" value="car"><svg class="i" aria-hidden="true"><use href="#i-car"/></svg>Voiture</label><label><input type="radio" name="move" value="bike"><svg class="i" aria-hidden="true"><use href="#i-bike"/></svg>Vélo</label><label><input type="radio" name="move" value="foot"><svg class="i" aria-hidden="true"><use href="#i-foot"/></svg>À pied</label></fieldset>
+    <div id="plan" hidden><label id="detourrow">Détour pour les histoires<select id="detour"><option value="0">Aucun</option><option value="600">10 min de plus</option><option value="1200">20 min de plus</option><option value="2400">40 min de plus</option></select></label>
+      <label id="avoidrow">Éviter<select id="avoid"><option value="">Rien</option><option value="toll">Les péages</option><option value="highway">Les autoroutes</option><option value="both">Péages et autoroutes</option></select></label>
+      <ol id="planstops"></ol><button type="button" id="shareloop" hidden>Partager cette balade avec la famille</button></div>
     <button id="go" class="main"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>Partir sans destination</span></button>
-    <div class="links"><button id="demo">Démo</button><button id="openlog2"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Carnet</button><button id="openset2"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>Réglages</button></div>
+    <div class="links"><button id="openwalk"><svg class="i" aria-hidden="true"><use href="#i-foot"/></svg>Balades</button><button id="demo">Démo</button><button id="openlog2"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Carnet</button><button id="openset2"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>Réglages</button></div>
   </section>
   <section id="player" hidden>
     <button id="grip" aria-expanded="true" aria-label="Réduire ou agrandir le panneau"></button>
@@ -97,6 +100,13 @@
   </div>
   <button id="wipe">Tout effacer</button></dialog>
 <dialog id="fammap" aria-label="Carte de famille"><div id="fmap"></div><div id="fmtop"><div class="chips"></div><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div><div id="fmcard" hidden></div></dialog>
+<dialog id="walk"><div class="top"><h2>Balades</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <form id="walkform"><div class="group"><label><span>Je me promène</span><select id="wmove"><option value="foot">À pied</option><option value="bike">À vélo</option></select></label>
+    <label><span>Pendant</span><select id="wtime"><option value="0.5">30 minutes</option><option value="1" selected>1 heure</option><option value="2">2 heures</option><option value="3">3 heures</option></select></label></div>
+    <input id="wfrom" type="search" autocomplete="off" aria-label="Départ" placeholder="Départ : là où je suis">
+    <button class="main" id="wfind">Trouver des boucles</button><button type="button" id="wtrails">Sentiers balisés autour</button></form>
+  <p id="wstate" role="status"></p><ul id="wlist"></ul>
+  <p class="fine">Durée de marche, sans les pauses. La carte ne sait pas toujours si un chemin est privé, fermé, boueux ou chassé : suivez les panneaux et faites demi-tour en cas de doute.</p></dialog>
 <dialog id="mine"><div class="top"><h2 id="minetitle">Raconter une histoire</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <form id="mineform"><p>Un souvenir, une anecdote, une légende du coin. Elle sera lue à la famille quand quelqu’un passera par là.</p>
     <label>Titre<input id="mtitle" maxlength="100" autocomplete="off" placeholder="La cabane de Papi" required></label>
@@ -139,7 +149,7 @@
   <form id="take"><p class="fine">Vous avez copié votre carnet depuis l’ancienne adresse&nbsp;? Collez-le ici : lieux, tampons, J’aime et réglages reviennent.</p>
   <textarea id="taken" rows="2" aria-label="Carnet copié" placeholder="Toucher longuement, puis Coller" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea><button>Reprendre ce carnet</button><p class="fine" id="takestate" role="status"></p></form>
   <h3>Vos données</h3>
-  <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et au service d’itinéraires si vous choisissez une destination. Le carnet et les réglages restent sur ce téléphone, sauf ce que vous partagez dans le groupe famille. Si vous touchez Dicter sur Android, votre voix est transcrite par le service de reconnaissance du navigateur (Google sur Chrome).</p>
+  <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et aux services d’itinéraires d’OpenStreetMap si vous choisissez une destination ou une balade. Le carnet et les réglages restent sur ce téléphone, sauf ce que vous partagez dans le groupe famille. Si vous touchez Dicter sur Android, votre voix est transcrite par le service de reconnaissance du navigateur (Google sur Chrome).</p>
   <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>
 </dialog>
 <script src="vendor/leaflet.js"></script>

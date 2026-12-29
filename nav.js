@@ -30,11 +30,13 @@ export function prepare(r) {
   const total = cum.at(-1), k = r.distance ? total / r.distance : 1, steps = [];
   let at = 0;
   for (const leg of r.legs) for (const s of leg.steps) {
+    // Étape en chemin : ni départ ni arrivée à annoncer
+    if (leg !== r.legs.at(-1) && s.maneuver.type === 'arrive') continue;
     const step = { at: at * k, type: s.maneuver.type, modifier: s.maneuver.modifier, exit: s.maneuver.exit, name: s.name || s.ref || '', said: 0 };
     step.text = instruction(step); if (step.text) steps.push(step);
     at += s.distance;
   }
-  return { path, cum, total, duration: r.duration, steps, m: 0, off: 0 };
+  return { path, cum, total, length: r.distance, duration: r.duration, steps, m: 0, off: 0 };
 }
 
 // Avance sur l'itinéraire. On cherche d'abord près de la dernière position : une route peut se recroiser.
@@ -52,7 +54,8 @@ export function progress(nav, p) {
     return best;
   };
   let b = scan(nav.m - 60, nav.m + 400);
-  if (b.off > 50) b = scan(0, Infinity);
+  // Dans une boucle, le départ est aussi l'arrivée : on ne saute pas à la fin par erreur
+  if (b.off > 50) b = scan(0, nav.loop && nav.m < nav.total * .6 ? nav.total * .8 : Infinity);
   nav.m = b.m; nav.off = b.off;
   return b;
 }
