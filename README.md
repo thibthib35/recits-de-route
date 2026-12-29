@@ -6,7 +6,7 @@ Application web installable : une voix raconte les lieux que l'on traverse.
 
 - `npm start` puis http://localhost:8080 ; `npm test` pour les tests. Aucune dépendance à installer.
 - Le GPS exige HTTPS hors de localhost. Tout hébergement statique convient (GitHub Pages, Netlify…).
-- `core.js` : choix du lieu et écriture du récit. `streets.js` : petites phrases sur les noms de rues (liste `NAMES`, facile à enrichir). `nav.js` : guidage vocal. `quiz.js` : questions. `collection.js` : tampons. `app.js` : carte, GPS, voix, itinéraire.
+- `core.js` : choix du lieu et écriture du récit. `streets.js` : petites phrases sur les noms de rues (liste `NAMES`, facile à enrichir), `noms.js` : une phrase par personne souvent honorée sur les plaques, tirée de son article. `nav.js` : guidage vocal. `quiz.js` : questions. `collection.js` : tampons. `app.js` : carte, GPS, voix, itinéraire.
 
 Adresses : Photon (komoot). Itinéraires vélo et à pied : FOSSGIS.
 Rues : OpenStreetMap via Overpass (ODbL), origine des noms via Wikidata.

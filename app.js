@@ -1,7 +1,8 @@
 import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote, remarkable, passages, compose, paragraphs, LENGTHS, lengthOf, pickGem, nameKey } from './core.js';
 import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
-import { streetsNear, knownName, knownKind, streetQuestion, wittyName, person, isPerson, overpassQuery, readOverpass } from './streets.js';
+import { streetsNear, knownName, knownKind, streetQuestion, person, isPerson, overpassQuery, readOverpass, readSign } from './streets.js';
+import { figure, fullName } from './noms.js';
 import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
 import { cleanKey, validKey, liveURL, reassess, readLive, placeJams, warn, keepSaid, minutes, place as onRoute, limitAt, lanesAt, laneText } from './traffic.js';
 import { roadAhead, prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
@@ -18,7 +19,7 @@ const ROUTERS = {
   bike: 'https://routing.openstreetmap.de/routed-bike/route/v1/driving/',
   foot: 'https://routing.openstreetmap.de/routed-foot/route/v1/driving/',
 };
-const PHOTON = 'https://photon.komoot.io/api/?';
+const PHOTON = 'https://photon.komoot.io/api/?', SIGN = 'https://photon.komoot.io/reverse?';
 const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 
 // ---------- Mémoire locale ----------
@@ -47,11 +48,11 @@ let mode = null;                 // null | 'gps' | 'demo'
 let pos = null;                  // { lat, lon, heading, speed, at }
 let places = [], fetchedAt = null, fetchedRadius = 0, fetchedTime = 0;
 let current = null;              // { place, all, from }
-let paused = false, busy = false, quietUntil = 0, retryAt = 0;
-let net = null, netAt = null, netRetry = 0, netBusy = false;   // rues autour de nous
+let paused = false, busy = false, quietUntil = 0;
+let net = null, netAt = null, netRetry = 0, netFails = 0, signRetry = 0, netBusy = false;   // rues autour de nous
 let commune = '', streetQuiet = 0;
 let lastStreet = 0, sinceQuiz = 0; const trip = [];     // lieux racontés pendant ce trajet, pour les questions de mémoire
-const toldStreets = new Set(), toldPhrases = new Set(load('phrases', []));
+const missed = new Set(), toldStreets = new Set(), toldPhrases = new Set(load('phrases', []));
 const remember = t => { toldPhrases.add(t); save('phrases', [...toldPhrases].slice(-300)); };
 let run = 0;                     // change à chaque nouveau récit : annule les réponses en retard
 let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest = false;
@@ -182,21 +183,47 @@ async function getJSON(url, more) {
   const r = await fetch(url, { ...more, signal: AbortSignal.timeout(12000) });
   if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, wait: +r.headers.get('retry-after') || 0 });
   const d = await r.json();
-  if (d.error) throw new Error(d.error.code);   // Wikipédia signale ses pannes avec un statut 200
+  if (d.error) throw new Error(d.error.code);   // certaines pannes arrivent avec un statut 200
   return d;
 }
-const wiki = params => getJSON(`${WIKI}?${new URLSearchParams({ action: 'query', format: 'json', formatversion: 2, origin: '*', ...params })}`);
+// L'encyclopédie limite le nombre de demandes : ce qui a été lu est gardé un mois, et après un refus on attend de plus en plus longtemps
+const MONTH = 30 * 864e5;
+let wikiUntil = 0, wikiFails = 0;
+async function reread(url) {
+  try { const r = await (await caches.open('lectures')).match(url); return r && Date.now() - r.headers.get('x-date') < MONTH ? await r.json() : null; } catch { return null; }
+}
+async function retain(url, d) {
+  try {
+    const c = await caches.open('lectures'); await c.put(url, new Response(JSON.stringify(d), { headers: { 'x-date': String(Date.now()) } }));
+    const all = await c.keys(); if (all.length > 400) for (const old of all.slice(0, 50)) await c.delete(old);
+  } catch { /* navigation privée ou plus de place */ }
+}
+async function wiki(params) {
+  const url = `${WIKI}?${new URLSearchParams({ action: 'query', format: 'json', formatversion: 2, origin: '*', ...params })}`;
+  const kept = await reread(url); if (kept) return kept;
+  if (Date.now() < wikiUntil) throw Object.assign(new Error('en attente'), { wait: (wikiUntil - Date.now()) / 1000 });
+  try {
+    const d = await getJSON(url); wikiFails = wikiUntil = 0; retain(url, d);
+    for (const s of missed) toldStreets.delete(s); missed.clear();       // les noms de rues restés sans explication auront leur chance
+    return d;
+  } catch (e) {
+    e.wait = Math.min(300, Math.max(e.wait || 0, 20 * 2 ** wikiFails++)); wikiUntil = Date.now() + e.wait * 1000; throw e;
+  }
+}
+addEventListener('online', () => { wikiFails = wikiUntil = netFails = netRetry = signRetry = 0; });
 const toPlace = p => p.coordinates?.[0] && {
   id: p.pageid, title: p.title, lat: p.coordinates[0].lat, lon: p.coordinates[0].lon,
   description: p.description || '', length: p.length || 0, thumb: p.thumbnail?.source || '',
 };
 const PROPS = { prop: 'coordinates|description|info|pageimages', piprop: 'thumbnail', pithumbsize: 320, pilimit: 50, colimit: 50 };
 
-async function refreshPlaces(radius) {
-  const here = { ...pos };
-  const d = await wiki({ ...PROPS, generator: 'geosearch', ggscoord: `${here.lat}|${here.lon}`, ggsradius: radius, ggslimit: 50 });
+// Les cinquante lieux les plus proches, en une seule demande : en ville ils sont tout près, à la campagne ils vont jusqu'à dix kilomètres.
+// La position est arrondie au kilomètre : le même trajet, plus tard, redonne la même demande.
+async function refreshPlaces() {
+  const here = { lat: +pos.lat.toFixed(2), lon: +pos.lon.toFixed(2) };
+  const d = await wiki({ ...PROPS, generator: 'geosearch', ggscoord: `${here.lat}|${here.lon}`, ggsradius: 10000, ggslimit: 50 });
   places = (d.query?.pages || []).map(toPlace).filter(Boolean);
-  fetchedAt = here; fetchedRadius = radius; fetchedTime = Date.now();
+  fetchedAt = { ...pos }; fetchedRadius = places.length < 45 ? 10000 : Math.max(...places.map(p => distance(here, p))); fetchedTime = Date.now();
   drawPlaces();
 }
 async function article(id) {
@@ -430,7 +457,9 @@ function setPaused(p) {
 const talking = () => !!(speech.done || speech.urgent);
 
 // Une pépite est déjà écrite : résumé, histoire complète, ou histoire et suite selon la longueur choisie
+// Rend false si l'article n'a pas pu être lu
 async function tell(place, hello, gem) {
+  gem ||= gems.find(g => g.id === place.id);
   const id = ++run; listening = null;
   hush(); if (paused) setPaused(false);
   busy = true; status(`Je me renseigne sur ${place.title}…`);
@@ -440,9 +469,9 @@ async function tell(place, hello, gem) {
     else if (Array.isArray(gem)) told = gem;       // passage déjà choisi dans l'article
     else if (prefs.len === 'courte') { told = [gem.short]; rest = gem.texts.filter(t => t !== gem.short); }
     else told = prefs.len === 'longue' && gem.long ? [...gem.texts, gem.long] : gem.texts;
-    if (gem.long && prefs.len !== 'longue') rest = [...rest, gem.long];
+    if (gem?.long && prefs.len !== 'longue') rest = [...rest, gem.long];
   }
-  catch (e) { if (id === run) { busy = false; offline(e); } return; }
+  catch (e) { if (id === run) { busy = false; offline(e); } return false; }
   const texts = !!gem;
   if (id !== run) return;
   const fresh = !heard.has(place.id);
@@ -525,7 +554,7 @@ function startPart(list) {
   status(current.asking ? 'À vous de jouer' : current.quiz ? 'La réponse' : 'Récit en cours');
   $('more').disabled = !current.lazy && current.from >= current.all.length;
   speak(list, () => {
-    streetQuiet = Date.now() + 12000;
+    streetQuiet = Date.now() + (current.street ? 40000 : 12000);      // après une rue, un lieu passe avant la rue suivante
     quietUntil = Math.max(quietUntil, Date.now() + (current.street ? 15 : +prefs.gap) * 1000);
     status('Récit terminé. Le prochain viendra tout seul.');
   });
@@ -546,25 +575,39 @@ $('more').onclick = async () => {
 };
 $('next').onclick = () => {
   run++; busy = false; hush(); if (paused) setPaused(false);
-  quietUntil = 0; retryAt = 0; owed = true; status('Je cherche un autre lieu…'); think();
+  quietUntil = 0; owed = true; status('Je cherche un autre lieu…'); think();
 };
 $('pause').onclick = () => { openSound(); setPaused(!paused); };
 
 function offline(e) {
-  const wait = Math.min(300, Math.max(20, e?.wait || 0));
-  retryAt = Date.now() + wait * 1000;
-  status(`${navigator.onLine ? 'Wikipédia ne répond pas' : 'Pas de réseau ici'}. Je réessaie dans ${wait} secondes.`);
+  if (!e?.wait) { console.error(e); status('Un petit souci de mon côté. Je passe à la suite.'); return; }      // une erreur de l'application n'est pas une panne de réseau
+  const wait = e.wait;
+  status(`${navigator.onLine ? 'Les histoires en ligne ne répondent pas' : 'Pas de réseau ici'}. Je réessaie dans ${wait < 50 ? 'un instant' : wait < 90 ? 'une minute' : `${Math.round(wait / 60)} minutes`}.`);
+}
+// Les histoires embarquées, qui ne demandent aucun réseau
+const nearGem = radius => pickGem(unplanned(gems), pos, pos.heading, radius, heard, taste);
+const longSilence = () => owed || Date.now() - toldAt > 300000;
+// En ligne, plus rien ne répond : l'application raconte ce qu'elle a déjà
+async function instead() {
+  const g = nearGem(gemRadius()) || longSilence() && (nearGem(WIDE) || again());
+  if (g) await tell(g, null, g);
 }
 
 // ---------- Rues et communes ----------
 async function refreshNet() {
-  const radius = Math.round(Math.max(350, Math.min(1000, (pos.speed || 0) * 60)));
-  if (netBusy || Date.now() < netRetry || (netAt && distance(netAt, pos) < netAt.radius * .6)) return;
+  const radius = Math.round(Math.max(350, Math.min(1000, (pos.speed || 0) * 60))), full = Date.now() >= netRetry;
+  if (netBusy || (!full && Date.now() < signRetry) || (netAt && distance(netAt, pos) < netAt.radius * .6)) return;
   netBusy = true;
-  const here = { ...pos, radius };
-  try { const n = readOverpass(await getJSON(OVERPASS + encodeURIComponent(overpassQuery(here, radius)))); if (mode) { net = n; netAt = here; } }
-  catch (e) { netRetry = Date.now() + Math.max(60, e.wait || 0) * 1000; }   // sans les rues, les lieux continuent
-  finally { netBusy = false; }
+  const here = { ...pos, radius: full ? radius : 60 };
+  try {
+    // Quand le plan des rues ne répond pas, un autre service donne au moins le nom de celle où l'on est
+    const n = full ? readOverpass(await getJSON(OVERPASS + encodeURIComponent(overpassQuery(here, radius))))
+      : readSign(await getJSON(SIGN + new URLSearchParams({ lat: here.lat.toFixed(5), lon: here.lon.toFixed(5), lang: 'fr', layer: 'street', limit: 1, radius: .1 })), here);
+    if (mode) { net = n; netAt = here; }
+    if (full) netFails = 0; else signRetry = Date.now() + 8000;
+  } catch (e) {     // sans les rues, les lieux continuent
+    if (full) netRetry = Date.now() + Math.max(Math.min(600, 60 * 2 ** netFails++), e.wait || 0) * 1000; else signRetry = Date.now() + 45000;
+  } finally { netBusy = false; }
 }
 const ABOUT = { prop: 'extracts|pageprops', ppprop: 'disambiguation', explaintext: 1, exsectionformat: 'wiki', redirects: 1 };
 async function page(title) {
@@ -573,10 +616,17 @@ async function page(title) {
 }
 // Ce qu'on peut dire d'une rue, du plus sûr au plus général
 async function streetStory(s) {
+  // D'abord ce qui est déjà dans l'application
+  const star = figure(s.name); if (star) return star;
+  const who = person(s.name), key = [who && nameKey(who), ...fullName(s.name).filter(n => n.includes(' '))].find(k => k && people[k]);
+  if (key) return { id: people[key][0], all: people[key].slice(1) };
+  const known = knownName(s.name); if (known) return { all: [known] };
+  try { const it = await readStreet(s, who); if (it) return it; }
+  catch { missed.add(s.name + commune); }
+  const kind = knownKind(s.name); return kind && { all: [kind] };
+}
+async function readStreet(s, who) {
   if (rare()) {
-    const who = person(s.name), key = who && nameKey(who);
-    if (key && people[key]) return { id: people[key][0], all: people[key].slice(1) };
-    const witty = wittyName(s.name); if (witty) return { all: [witty] };
     if (!who || Date.now() - readAt < 6000) return null;
     readAt = Date.now();
     const p = await page(who), parts = p && isPerson(p.extract) && remarkable(p.extract);
@@ -584,23 +634,22 @@ async function streetStory(s) {
   }
   if (s.wikidata || s.origin) {
     let title = '', desc = s.origin;
-    if (/^Q\d+$/.test(s.wikidata)) {
+    if (/^Q\d+$/.test(s.wikidata) && Date.now() >= wikiUntil) {
       const q = new URLSearchParams({ action: 'wbgetentities', format: 'json', origin: '*', ids: s.wikidata, props: 'labels|descriptions|sitelinks', languages: 'fr', sitefilter: 'frwiki' });
-      const e = (await getJSON('https://www.wikidata.org/w/api.php?' + q)).entities?.[s.wikidata];
+      const e = (await getJSON('https://www.wikidata.org/w/api.php?' + q).catch(() => null))?.entities?.[s.wikidata];
       title = e?.sitelinks?.frwiki?.title || '';
       desc = [e?.labels?.fr?.value, e?.descriptions?.fr?.value].filter(Boolean).join(', ') || desc;
     }
-    const p = title && await page(title), all = p ? brief(buildStory(p.extract)) : [];
+    const p = title && await page(title).catch(() => null), all = p ? brief(buildStory(p.extract)) : [];
     if (all.length) return { id: p.pageid, all };
     if (desc) return { all: [`Ce nom évoque ${desc}.`] };
   }
-  const known = knownName(s.name); if (known) return { all: [known] };
-  const who = person(s.name), p = who && await page(who);
+  const p = who && await page(who);
   if (p && isPerson(p.extract)) {
     const all = brief(buildStory(p.extract));
     if (all.length) return { id: p.pageid, all: [`Sans doute en hommage à ${p.title}.`, ...all], sure: false };
   }
-  const kind = knownKind(s.name); return kind && { all: [kind] };
+  return null;
 }
 async function street() {
   // Les noms de rues ne plaisent pas : un toutes les cinq minutes au plus
@@ -625,16 +674,12 @@ async function street() {
 }
 async function newCommune() {
   const c = net?.commune; if (!c || c.name === commune) return false;
-  if (rare()) {
-    commune = c.name;
-    const g = gems.find(g => g.title === c.wiki && !heard.has(g.id));
-    if (g) await tell(g, `Vous êtes à ${c.name}.`, g);
-    return !!g;
-  }
-  const id = run, d = await wiki({ ...PROPS, titles: c.wiki, redirects: 1 });
+  const g = gems.find(g => g.title === c.wiki && !heard.has(g.id));
+  if (g || rare()) { commune = c.name; if (g) await tell(g, `Vous êtes à ${c.name}.`, g); return !!g; }
+  const id = run, d = await wiki({ ...PROPS, titles: c.wiki, redirects: 1 }).catch(() => null);
   if (id !== run) return true;
   commune = c.name;
-  const p = (d.query?.pages || []).map(toPlace).find(Boolean);
+  const p = (d?.query?.pages || []).map(toPlace).find(Boolean);
   if (!p || heard.has(p.id)) return false;
   await tell(p, `Vous êtes à ${c.name}.`); return true;
 }
@@ -664,24 +709,18 @@ async function think() {
   busy = true;
   try {
     // Une panne sur les rues ne doit pas empêcher de raconter les lieux
-    if (Date.now() >= retryAt) {
-      try { if (!((pos.accuracy || 0) > 300) && (await newCommune() || await street())) return; }
-      catch (e) { if (id !== run) return; streetQuiet = Date.now() + Math.max(30, e.wait || 0) * 1000; }
-    }
-    if (id !== run || Date.now() < quietUntil || Date.now() < retryAt) return;
+    try { if (!((pos.accuracy || 0) > 300) && (await newCommune() || await street())) return; }
+    catch (e) { if (id !== run) return; streetQuiet = Date.now() + Math.max(30, e.wait || 0) * 1000; }
+    if (id !== run || Date.now() < quietUntil) return;
     if (prefs.quiz !== 'non' && sinceQuiz >= 4) return quizNow();
-    if (rare()) {
-      const g = pickGem(unplanned(gems), pos, pos.heading, gemRadius(), heard, taste)
-        || (owed || Date.now() - toldAt > 300000) && pickGem(unplanned(gems), pos, pos.heading, WIDE, heard, taste);
-      if (g) return await tell(places.find(p => p.id === g.id) || g, null, g);
-    }
-    for (const radius of new Set([searchRadius(pos.speed), 10000])) {
-      const stale = !fetchedAt || fetchedRadius < radius || distance(fetchedAt, pos) > fetchedRadius / 4 || Date.now() - fetchedTime > 3600e3;
-      if (stale) await refreshPlaces(radius);
-      if (id !== run) return;
+    const near = searchRadius(pos.speed), g = nearGem(rare() ? gemRadius() : near) || rare() && longSilence() && nearGem(WIDE);
+    if (g) return await tell(places.find(p => p.id === g.id) || g, null, g);
+    if (!fetchedAt || distance(fetchedAt, pos) > Math.max(near, fetchedRadius) / 4 || Date.now() - fetchedTime > 3600e3) await refreshPlaces();
+    if (id !== run) return;
+    for (const radius of new Set([near, 10000])) {
       const p = pick(unplanned(rare() ? places.filter(p => !dull.has(p.id)) : places), pos, pos.heading, radius, heard, taste);
       if (p && rare()) {
-        // Lit les articles un par un, sans insister auprès de Wikipédia ; se tait si rien n'étonne
+        // Lit les articles un par un, sans insister ; se tait si rien n'étonne
         reads = reads.filter(t => Date.now() - t < 300000);
         if (reads.length >= (owed ? 5 : 12)) break;
         reads.push(Date.now()); status('Je cherche quelque chose d’étonnant…');
@@ -689,14 +728,14 @@ async function think() {
         if (parts) await tell(p, null, parts);
         return;
       }
-      if (p) { await tell(p); return; }
+      if (p) { if (await tell(p) === false) await instead(); return; }
     }
     if (owed && rare()) {
       const g = again(); if (g) return await tell(g, null, g);
       const p = pick(places, pos, pos.heading, 10000, heard, taste); if (p) return await tell(p);
     }
     status(rare() ? 'Rien d’exceptionnel par ici. Je guette la prochaine histoire.' : 'Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
-  } catch (e) { if (id === run) offline(e); }
+  } catch (e) { if (id === run) { offline(e); await instead(); } }
   finally { if (id === run) busy = false; }
 }
 setInterval(think, 3000);
@@ -880,7 +919,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 const go = () => nav?.access ? 'C’est parti. Je vous guide d’abord jusqu’au départ de la balade.' : 'C’est parti.';
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
-  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true; owed = true; toldAt = Date.now();
+  mode = kind; pos = null; net = netAt = null; netRetry = netFails = signRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); missed.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = 0; follow = true; owed = true; toldAt = Date.now();
   crossBy = kind === 'gps' ? Date.now() + 120000 : 0; if (fam.me && kind === 'gps') fam.sync().catch(() => {});
   me.setIcon(meIcon());
   openSound(); nowPlaying('Aventuroad');
@@ -1222,7 +1261,7 @@ $('openlog').onclick = $('openlog2').onclick = () => {
 };
 $('wipe').onclick = () => {
   if (!$('wipe').dataset.sure) { $('wipe').dataset.sure = 1; $('wipe').textContent = 'Toucher encore pour tout effacer'; return; }
-  log = []; heard.clear(); stats = {}; save('log', log); save('stats', stats); $('log').close(); drawPlaces(); };
+  log = []; heard.clear(); stats = {}; save('log', log); save('stats', stats); globalThis.caches?.delete('lectures').catch(() => {}); $('log').close(); drawPlaces(); };
 
 // ---------- Famille ----------
 const local = location.hostname === 'localhost' && load('familyDB', '');       // essais sur ordinateur
@@ -1525,7 +1564,7 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 27; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 28; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };

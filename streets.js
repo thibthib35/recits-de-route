@@ -11,6 +11,7 @@ export const NAMES = [
   [/\bpuits\b/, "Avant le robinet, on venait au puits pour l'eau, et tout autant pour les potins."],
   [/\blavoirs?\b/, "Au lavoir, on battait le linge et on refaisait le monde. Le réseau social du quartier, avec les mains dans l'eau froide."],
   [/\b(8|huit) mai( 1945)?\b/, "Le 8 mai 1945, l'Allemagne nazie capitule. C'est la fin de la guerre en Europe."],
+  [/\b(19|dix neuf) mars( 1962)?\b/, "Le 19 mars 1962, le cessez-le-feu entre en vigueur en Algérie, au lendemain des accords d'Évian."],
   [/\b(11|onze) novembre( 1918)?\b/, "Le 11 novembre 1918, l'armistice est signé dans un wagon, en forêt de Compiègne."],
   [/\b(14|quatorze) juillet\b/, "Le 14 juillet 1789, dans son journal, Louis 16 écrit : « Rien ». Il parlait de sa chasse : ce jour-là, il était rentré bredouille."],
   [/\b(4|quatre) septembre\b/, "Le 4 septembre 1870, la Troisième République est proclamée à Paris, deux jours après la capture de Napoléon 3 à Sedan."],
@@ -64,7 +65,29 @@ export function streetQuestion(name) {
   const n = plain(name), q = QUESTIONS.find(([re]) => re.test(n)), why = q && knownName(name);
   return why ? { id: 's' + q[1], q: `${name}. D’après vous, ${q[1]}`, choices: q[2], why } : null;
 }
+// Ce qu'un nom courant laisse deviner, quand on n'a rien de plus précis
 const KINDS = [
+  [/\bde la resistance\b/, "Ce nom salue ceux qui ont résisté pendant l'Occupation. Beaucoup de rues l'ont reçu à la Libération."],
+  [/\bde la paix\b/, "La rue de la Paix. En général, on lui donne ce nom juste après une guerre."],
+  [/\bnationale\b/, "Une rue Nationale, c'est souvent la grande traversée de la ville. À Tours, avant la République, elle s'appelait la rue Royale."],
+  [/\b(alsace|lorraine|strasbourg|metz|belfort)\b/, "Après la défaite de 1870, beaucoup de villes ont donné à leurs rues des noms d'Alsace et de Lorraine, pour ne pas oublier les provinces perdues."],
+  [/\bneuve\b/, "La rue Neuve ne l'est sans doute plus depuis longtemps. Personne n'a osé le lui dire."],
+  [/\bpresbyteres?\b|\bdu cure\b/, "Le presbytère, c'est la maison du curé. Il logeait sans doute par ici."],
+  [/\bcalvaires?\b/, "Un calvaire se dressait sans doute ici. On le saluait en passant, et il servait aussi de repère."],
+  [/\bchapelle\b/, "Une chapelle a sans doute donné son nom à la rue. Elle a parfois disparu, la plaque s'en souvient."],
+  [/\bchateau\b/, "Il y avait sans doute un château au bout de cette rue, ou au moins un voisin qui en avait l'air."],
+  [/\b(ancienne )?ecoles?\b/, "Rue de l'École : des générations y ont couru, le matin, avec cinq minutes de retard."],
+  [/\b(ancien |vieux )?stade\b|\bdes sports\b/, "La rue du Stade. Le dimanche, on doit entendre les buts avant de les voir."],
+  [/\bde la poste\b|\bdes postes\b/, "Avant les facteurs, la poste, c'étaient des relais où l'on changeait de chevaux. Le nom des postes vient de là."],
+  [/\bdu port\b/, "Un port, même tout petit, se trouvait au bout de la rue. Les rivières aussi avaient les leurs."],
+  [/\bdu commerce\b/, "Rue du Commerce : au moins, l'enseigne était claire. On venait ici pour acheter."],
+  [/\bvignes?\b|\bvigneaux?\b/, "Des vignes poussaient sans doute ici. On en cultivait autrefois bien plus au nord qu'aujourd'hui."],
+  [/\b(jardins?|vergers?|potagers?)\b/, "Avant les maisons, il y avait sans doute ici des jardins ou des vergers. La plaque garde la récolte."],
+  [/\b(champs?|pres?|prairies?|landes?|courtils?)\b/, "Avant les maisons, c'était sans doute la campagne. Le nom du champ est devenu celui de la rue."],
+  [/\b(lilas|tilleuls?|acacias?|marronniers?|platanes?|chenes?|hetres?|bouleaux?|erables?|peupliers?|cerisiers?|pommiers?|roses?|rosiers?|mimosas?|genets?|ajoncs?|bruyeres?|camelias?|hortensias?|glycines?|violettes?|coquelicots?|bleuets?|jonquilles?|iris|primeveres?|chataigniers?|noyers?|saules?|frenes?|ormes?|sapins?|pins?|cedres?|magnolias?|aubepines?)\b/, "Un nom de fleur ou d'arbre : le grand classique des quartiers récents. C'est joli, et cela ne fâche personne."],
+  [/\b(mesanges?|hirondelles?|alouettes?|rossignols?|goelands?|mouettes?|cormorans?|pinsons?|fauvettes?|merles?|rouges? gorges?|courlis|bergeronnettes?|sternes?|petrels?|macareux)\b/, "Un nom d'oiseau, comme souvent dans les quartiers récents. Ici, au moins, on peut le dire sans vexer le voisin."],
+  [/^\S+ (saint|sainte|st|ste) /, "Un saint sur la plaque, c'est souvent le souvenir d'une église, d'une chapelle ou d'une croix du quartier."],
+  [/^route d(e|u|es)\b|^route d'|^(rue|avenue|faubourg|boulevard) (de |d')(paris|rennes|nantes|brest|quimper|lorient|vannes|dinan|dinard|saint malo|fougeres|le mans|angers|tours|poitiers|limoges|bordeaux|toulouse|lyon|marseille|lille|dunkerque|calais|rouen|caen|orleans|blois|chartres|bretagne|normandie)$/, "Cette route dit simplement où elle mène. Avant les panneaux, c'était le plus pratique."],
   [/^impasse/, "Impasse : on devrait dire cul-de-sac, mais Voltaire trouvait le mot si vulgaire qu'il a défendu « impasse »."],
   [/^boulevard/, "Le mot boulevard vient du néerlandais « bolwerk », le rempart. Beaucoup ont été tracés à la place des anciennes fortifications."],
   [/^(rue|ruelle)/, "Le mot rue vient du latin « ruga », qui veut dire la ride. Vous roulez donc sur une ride de la ville."],
@@ -76,9 +99,6 @@ export function knownName(name) {
   const n = plain(name);
   return NAMES.find(([re]) => re.test(n))?.[1] || null;
 }
-// Noms dont la phrase vaut vraiment le détour, pour le mode « seulement l'insolite »
-const WITTY = /four|lavoir|14|quatorze|11 novembre|onze|victor hugo|pasteur|gambetta|jeanne d|cordelier|jacobin|lion d'or|chat qui|jean jaures/;
-export const wittyName = name => { const t = knownName(name); return t && WITTY.test(plain(name)) ? t : null; };
 export const knownKind = name => KINDS.find(([re]) => re.test(plain(name)))?.[1] || null;
 
 // « Rue du Docteur Émile Roux » → « Émile Roux » ; null si ce n'est pas un nom de personne plausible
@@ -120,4 +140,11 @@ export function readOverpass(d) {
     });
   }
   return out;
+}
+
+// Photon : la rue la plus proche et sa commune. Le tracé manque, on suppose que la rue continue tout droit.
+export function readSign(d, at) {
+  const p = d.features?.[0]?.properties; if (!p?.name) return { streets: [], commune: null };
+  const a = (at.heading || 0) * Math.PI / 180, to = m => ({ lat: at.lat + m * Math.cos(a) / 111320, lon: at.lon + m * Math.sin(a) / (111320 * Math.cos(at.lat * Math.PI / 180)) });
+  return { streets: [{ name: p.name, path: [to(0), to(at.heading == null ? 1 : 70)], origin: '', wikidata: '' }], commune: p.city ? { name: p.city, wiki: p.city } : null };
 }

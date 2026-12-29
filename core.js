@@ -133,7 +133,7 @@ const SKIP = /référence|bibliograph|voir aussi|lien|notes|source|démograph|po
 export function buildStory(extract) {
   const all = sections(extract), intro = [], body = [];
   const clean = text => text.split('\n').flatMap(l => sentences(forVoice(l)))
-    .filter(s => s.length > 25 && s.length < 600 && /[.!?…»"]$/.test(s));
+    .filter(s => s.length > 25 && s.length < 600 && /[.!?…»"]$/.test(s) && !/wikip/i.test(s));
   const lead = all[0]?.path === '' ? clean(all[0].text) : [];
   intro.push(...lead.slice(0, 2));
   const used = new Set();
@@ -209,7 +209,7 @@ export function passages(extract, { bar = 6, n = 1, max = 0 } = {}) {
   sections(extract).forEach((s, a) => {
     if (SKIP.test(s.path) && !ORDER[0].test(s.path)) return;
     s.text.split('\n').forEach((line, b) => {
-      const list = sentences(forVoice(line)), ok = t => t && t.length <= 300 && /[.!?…»"]$/.test(t);
+      const list = sentences(forVoice(line)), ok = t => t && t.length <= 300 && /[.!?…»"]$/.test(t) && !/wikip/i.test(t);
       let best = null;
       list.forEach((t, i) => {
         if (t.length < 40 || !ok(t)) return;
