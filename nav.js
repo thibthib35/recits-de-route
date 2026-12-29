@@ -15,6 +15,7 @@ export function instruction({ type, modifier = '', exit, name }) {
   else if (type === 'merge') t = 'insérez-vous dans la circulation';
   else if (type === 'on ramp') t = `prenez la bretelle ${s}`.trim();
   else if (type === 'off ramp') t = `prenez la sortie ${s}`.trim();
+  else if (type === 'ferry') t = 'prenez le bac';
   else if (type === 'fork') t = s ? `restez ${s}` : 'continuez tout droit';
   else if (modifier === 'straight' || !modifier) return null;
   else t = (type === 'end of road' ? 'au bout de la rue, ' : type === 'roundabout turn' ? 'au rond-point, ' : '') +

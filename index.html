@@ -143,14 +143,19 @@
   <label><span>Voix</span><select id="voice"></select></label>
   <label><span>Vitesse</span><select id="rate"><option value="0.85">Lente</option><option value="1">Normale</option><option value="1.15">Rapide</option></select></label>
   <label id="silencerow"><span>iPhone en silencieux</span><select id="silence"><option value="oui">Parler quand même</option><option value="non">Rester muet</option></select></label></div>
+  <h3>Circulation en direct</h3>
+  <form id="live"><p class="fine" id="livestate" role="status"></p>
+  <div id="liveoff"><input id="livekey" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Clé TomTom" placeholder="Collez votre clé TomTom"><button class="main">Vérifier et activer</button></div>
+  <button type="button" id="liveout" hidden>Retirer la clé</button>
+  <p class="fine">En voiture, l’itinéraire évite les bouchons et l’heure d’arrivée en tient compte. Le départ, l’arrivée et le trajet restant sont alors envoyés à TomTom. La clé reste sur ce téléphone.</p></form>
   <h3>L’écran</h3><div class="group">
   <label><span>Apparence</span><select id="theme"><option value="">Automatique</option><option value="light">Claire</option><option value="dark">Sombre</option></select></label></div>
   <h3>Reprendre un carnet</h3>
   <form id="take"><p class="fine">Vous avez copié votre carnet depuis l’ancienne adresse&nbsp;? Collez-le ici : lieux, tampons, J’aime et réglages reviennent.</p>
   <textarea id="taken" rows="2" aria-label="Carnet copié" placeholder="Toucher longuement, puis Coller" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea><button>Reprendre ce carnet</button><p class="fine" id="takestate" role="status"></p></form>
   <h3>Vos données</h3>
-  <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et aux services d’itinéraires d’OpenStreetMap si vous choisissez une destination ou une balade. Le carnet et les réglages restent sur ce téléphone, sauf ce que vous partagez dans le groupe famille. Si vous touchez Dicter sur Android, votre voix est transcrite par le service de reconnaissance du navigateur (Google sur Chrome).</p>
-  <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>
+  <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et aux services d’itinéraires d’OpenStreetMap si vous choisissez une destination ou une balade. Avec une clé TomTom, les trajets en voiture passent par TomTom. Le carnet et les réglages restent sur ce téléphone, sauf ce que vous partagez dans le groupe famille. Si vous touchez Dicter sur Android, votre voix est transcrite par le service de reconnaissance du navigateur (Google sur Chrome).</p>
+  <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Circulation : © TomTom. Rues et carte : © contributeurs OpenStreetMap.</p>
 </dialog>
 <script src="vendor/leaflet.js"></script>
 <script type="module" src="app.js"></script>

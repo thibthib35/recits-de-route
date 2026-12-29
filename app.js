@@ -3,6 +3,7 @@ import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
 import { streetsNear, knownName, knownKind, streetQuestion, wittyName, person, isPerson, overpassQuery, readOverpass } from './streets.js';
 import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
+import { cleanKey, validKey, liveURL, reassess, readLive, placeJams, warn, keepSaid, minutes } from './traffic.js';
 import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
@@ -72,6 +73,7 @@ new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const dots = L.layerGroup().addTo(map);
 const flags = L.layerGroup().addTo(map);       // étapes prévues, numérotées
 const line = L.polyline([], { color: '#2458e6', weight: 7, opacity: .9 }).addTo(map);
+const jamLines = L.layerGroup().addTo(map);     // bouchons, par-dessus le tracé
 // Notre pastille : voiture, vélo ou marcheur, toujours droit ; la pointe autour montre la direction
 const meIcon = () => L.divIcon({ className: 'me', html: `<i class="dir" hidden></i><svg class="i"><use href="#i-${prefs.move}"/></svg>`, iconSize: [48, 48] });
 let faced = 0;
@@ -100,9 +102,9 @@ function drawPlaces() {
 }
 
 // ---------- Réseau ----------
-async function getJSON(url) {
-  const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
-  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { wait: +r.headers.get('retry-after') || 0 });
+async function getJSON(url, more) {
+  const r = await fetch(url, { ...more, signal: AbortSignal.timeout(12000) });
+  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, wait: +r.headers.get('retry-after') || 0 });
   const d = await r.json();
   if (d.error) throw new Error(d.error.code);   // Wikipédia signale ses pannes avec un statut 200
   return d;
@@ -670,10 +672,12 @@ function navigate() {
   else if (nav.loop) banner('↑', '', nav.steps.length ? 'Continuez' : 'Suivez le tracé et les balises', `Reste ${km(left)}, ${hm(secs)}`);
   const t = announce(nav, pos.speed);
   if (t) guide(t, nextStep(nav)?.said === 1);
-  else if (natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
+  else if (calm(nav, pos.speed)) { const w = warn(nav, pos.speed); if (w) guide(w, true); }
+  checkTraffic();
+  if (!t && natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
 }
 function endNav() {
-  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]); flags.clearLayers();
+  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]); flags.clearLayers(); jamLines.clearLayers();
   $('trip').hidden = true; $('search').hidden = false; view();
 }
 
@@ -759,7 +763,7 @@ function start(kind) {
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : hi); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
   $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
   setPaused(false); if (natural() && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée $('search').hidden = !!nav;
-  if (nav) { nav.m = 0; nav.joined = nav.warned = false; nav.steps.forEach(x => { x.said = 0; }); nav.stops?.forEach(s => { s.told = false; }); map.setZoom(16); }
+  if (nav) { nav.m = 0; nav.joined = nav.warned = false; nav.steps.forEach(x => { x.said = 0; }); nav.jams?.forEach(j => { j.said = false; }); nav.stops?.forEach(s => { s.told = false; }); map.setZoom(16); }
   if (kind === 'gps') {
     status('Je cherche votre position…');
     started = watchAt = Date.now(); fixAt = 0; sharp = true; vague = false; firstFix(started);
@@ -818,14 +822,48 @@ const locate = () => new Promise((ok, no) => navigator.geolocation
   ? navigator.geolocation.getCurrentPosition(g => { fix = { g, at: Date.now() }; ok({ lat: g.coords.latitude, lon: g.coords.longitude }); }, no, { timeout: 15000, maximumAge: 60000 }) : no());
 
 // Calcule un itinéraire ; pour éviter péages ou autoroutes, un autre service est interrogé
-let avoidFailed = false;
+let avoidFailed = false, liveFailed = false, liveKey = load('tomtom', '');       // hors des réglages : la clé n'est jamais copiée avec le carnet
 async function route(points, move = prefs.move) {
+  if (move === 'car' && liveKey && !demoDest && !liveFailed) {
+    try { const r = readLive(await getJSON(liveURL(points, liveKey, prefs.avoid)))[0]; if (r) return r; throw new Error(); }
+    catch (e) {
+      liveFailed = true;
+      toast([401, 403].includes(e.status) ? 'TomTom refuse la clé. Vérifiez-la dans Réglages.' : e.status === 429 ? 'Trop de demandes à TomTom. Itinéraire sans la circulation.' : 'Circulation indisponible. Itinéraire habituel.');
+    }
+  }
   if (move === 'car' && prefs.avoid && !demoDest && !avoidFailed) {
     try { const d = await getJSON(valhalla(points, prefs.avoid)); if (d.routes?.[0]) return d.routes[0]; } catch { /* repli ci-dessous */ }
     avoidFailed = true; toast('Impossible d’éviter péages ou autoroutes cette fois. Itinéraire habituel.');
   }
   const d = await getJSON(`${ROUTERS[move]}${points.map(p => `${p.lon},${p.lat}`).join(';')}?overview=full&geometries=geojson&steps=true`);
   return Object.assign(d.routes[0], { snapped: d.waypoints?.map(w => w.distance) });
+}
+const ready = r => { const n = prepare(r); if (r.live) Object.assign(n, { live: true, delay: r.delay, jams: placeJams(r, n) }); return n; };
+function drawJams() {
+  jamLines.clearLayers();
+  for (const j of nav?.jams || []) {
+    const pts = nav.path.filter((p, i) => nav.cum[i] >= j.from && nav.cum[i] <= j.to);
+    if (pts.length > 1) L.polyline(pts, { color: j.delay >= 300 ? '#c1121f' : '#f77f00', weight: 7, interactive: false }).addTo(jamLines);
+  }
+}
+// Pendant le trajet, toutes les cinq minutes : temps à jour et, si le gain est réel, une meilleure route
+let checkedAt = 0;
+async function checkTraffic() {
+  if (mode !== 'gps' || !nav?.live || !liveKey || prefs.move !== 'car' || nav.off > 60 || nav.total - nav.m < 3000 || Date.now() - checkedAt < 300000) return;
+  checkedAt = Date.now(); const n = nav, id = routing, q = reassess(nav, liveKey, prefs.avoid), from = nav.m;
+  try {
+    const [same, better] = readLive(await getJSON(q.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: q.body }));
+    if (id !== routing || nav !== n || mode !== 'gps') return;
+    if (better && same.duration - better.duration >= 120) {
+      const told = nav.stops?.filter(s => !s.told && s.at > nav.m) || []; nav = ready(better);
+      const pts = sample(nav, 150); nav.stops = told.map(s => ({ ...s, ...project(pts, s.place) })).filter(s => s.off < 1500).map(s => ({ ...s, at: s.m }));
+      astray = 0; line.setLatLngs(nav.path); drawFlags(); drawJams();
+      return guide(`La circulation a changé. Je prends une autre route : ${minutes(same.duration - better.duration)} de gagnées.`);
+    }
+    if (!same) return;
+    nav.duration = same.duration * nav.total / Math.max(1, nav.total - from); nav.delay = same.delay;
+    nav.jams = keepSaid(placeJams(same, prepare(same), from), nav.jams); drawJams();
+  } catch { /* on garde les derniers temps connus */ }
 }
 let detour = 0;
 // Tout le tracé sous le bandeau, une fois la page redessinée
@@ -935,21 +973,22 @@ $('shareloop').onclick = () => {
   dest.shared = true; drawPlan(); toast('Balade ajoutée au carnet de famille'); fam.sync().catch(() => {});
 };
 
+const traffic = () => nav?.live && nav.delay >= 180 ? ` Comptez ${minutes(nav.delay)} de bouchons.` : '';
 async function drawRoute(fit) {
   if (dest.loop) return;
-  avoidFailed = false;
+  avoidFailed = liveFailed = false;
   const id = ++routing, target = dest; reroutedAt = Date.now();
   if (fit) banner('…', '', target.title, 'Calcul de l’itinéraire');
   try {
     const from = demoDest ? DEMO[0] : pos || await locate();
     const keep = !fit && nav?.stops?.filter(s => !s.told && s.at > nav.m) || [];
-    let fresh = prepare(await route([from, ...keep.filter(s => s.via).map(s => s.place), target])), stops = keep;
+    let fresh = ready(await route([from, ...keep.filter(s => s.via).map(s => s.place), target])), stops = keep;
     if (id !== routing) return;
     if (fit && detour && prefs.move !== 'foot' && !demoDest) {
       const base = fresh; stops = detours(base, gems.filter(g => !heard.has(g.id)), detour, prefs.move === 'bike' ? 4 : 14);
       // Le vrai temps se connaît après calcul : on retire l'étape la plus coûteuse tant que le détour est trop long
       for (let i = 0; stops.some(s => s.via); i++) {
-        const r = prepare(await route([from, ...stops.filter(s => s.via).map(s => s.place), target]));
+        const r = ready(await route([from, ...stops.filter(s => s.via).map(s => s.place), target]));
         if (id !== routing) return;
         if (r.duration - base.duration <= detour * 1.2) { fresh = r; break; }
         if (i === 4) { stops = stops.filter(s => !s.via); break; }
@@ -958,14 +997,14 @@ async function drawRoute(fit) {
       fresh.extra = fresh.duration - base.duration;
     }
     nav = fresh; if (stops.length) { const pts = sample(nav, 150); nav.stops = stops.map(s => ({ ...s, at: project(pts, s.place).m })).sort((a, b) => a.at - b.at); }
-    astray = 0; line.setLatLngs(nav.path); drawFlags();
+    astray = 0; line.setLatLngs(nav.path); drawFlags(); drawJams(); checkedAt = Date.now();
     if (mode) {
       $('search').hidden = true;
-      if (fit) guide(`En route vers ${target.title}.`);
+      if (fit) guide(`En route vers ${target.title}.` + traffic());
       map.setZoom(16); follow = true; $('recenter').hidden = true;
       if (mode === 'demo') simulate(nav.path); else navigate();
     } else {
-      banner('⚑', '', target.title, `${km(nav.total)}, ${hm(nav.duration)}. Touchez Démarrer pour partir`);
+      banner('⚑', '', target.title, `${km(nav.total)}, ${hm(nav.duration)}${nav.live ? nav.delay >= 60 ? `, dont ${hm(nav.delay)} de bouchons` : ', route fluide' : ''}. Touchez Démarrer pour partir`);
       if (detour && !avoidFailed) toast(nav.stops?.length ? `${nav.stops.length} histoire${nav.stops.length > 1 ? 's' : ''} prévue${nav.stops.length > 1 ? 's' : ''}, ${hm(nav.extra)} de plus` : 'Aucune histoire à si petit détour');
       fitLine();
     }
@@ -1307,6 +1346,25 @@ $('take').onsubmit = async e => {
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
+function liveUI(text) {
+  $('liveoff').hidden = !!liveKey; $('liveout').hidden = !liveKey;
+  $('livestate').textContent = text ?? (liveKey ? 'Circulation activée pour les trajets en voiture.' : '');
+}
+$('live').onsubmit = async e => {
+  e.preventDefault(); const key = cleanKey($('livekey').value);
+  if (!validKey(key)) return liveUI('Cette clé semble incomplète. Copiez-la en entier depuis TomTom.');
+  liveUI('Je vérifie la clé…');
+  try {
+    // Un petit trajet au centre de Paris, sans rapport avec vous
+    if (!readLive(await getJSON(liveURL([{ lat: 48.8584, lon: 2.2945 }, { lat: 48.8606, lon: 2.3376 }], key))).length) throw new Error();
+    liveKey = key; save('tomtom', key); $('livekey').value = ''; liveUI(); if (dest && !mode && !dest.loop) { nav = null; drawRoute(true); }
+  } catch (e) {
+    liveUI([401, 403].includes(e.status) ? 'TomTom refuse cette clé. Vérifiez qu’elle est copiée en entier et que « Routing API » est cochée. Une clé toute neuve peut demander quelques minutes.'
+      : e.status === 429 ? 'Trop de demandes à la fois. Réessayez dans une minute.' : `Pas de réponse de TomTom. Vérifiez le réseau et, si la clé est limitée à un site, que ce site est bien ${location.host}.`);
+  }
+};
+$('liveout').onclick = () => { liveKey = ''; localStorage.removeItem('tomtom'); liveUI('Clé retirée de ce téléphone.'); };
+liveUI();
 for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice', 'cross', 'ours', 'famquiz']) {
   if (k !== 'voice') $(k).value = prefs[k];
   $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
