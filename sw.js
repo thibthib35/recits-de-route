@@ -1,5 +1,5 @@
 // Garde l'application (pas les cartes ni les récits) disponible sans réseau.
-const CACHE = 'recits-v11';
+const CACHE = 'recits-v12';
 const FILES = ['./', 'style.css', 'app.js', 'core.js', 'streets.js', 'demo.js', 'nav.js', 'siwis.js', 'quiz.js', 'data/gems.json', 'collection.js', 'voice/text.js', 'voice/worker.js', 'voice/ort.wasm.min.mjs', 'voice/ort-wasm-simd-threaded.mjs', 'voice/piper_phonemize.js', 'icon.svg', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css',
   'vendor/figtree.woff2'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });

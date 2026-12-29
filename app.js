@@ -180,6 +180,17 @@ function openSound() {
   mute.play().catch(() => {});
 }
 
+// Écran de la voiture et écran verrouillé : le nom de l'application plutôt que l'adresse du site
+const media = navigator.mediaSession;
+function nowPlaying(title) {
+  if (!media || !window.MediaMetadata) return;
+  if (title) media.metadata = new MediaMetadata({ title, artist: title === 'Aventuroad' ? 'Récits de route' : 'Aventuroad', album: 'Aventuroad',
+    artwork: [192, 512].map(n => ({ src: new URL(`icon-${n}.png`, location.href).href, sizes: `${n}x${n}`, type: 'image/png' })) });
+  media.playbackState = !mode ? 'none' : paused ? 'paused' : 'playing';
+}
+for (const [action, f] of [['play', () => { openSound(); setPaused(false); }], ['pause', () => setPaused(true)], ['nexttrack', () => $('next').click()]])
+  try { media?.setActionHandler(action, () => { if (mode) f(); }); } catch { /* bouton non géré */ }
+
 // Une phrase à la fois : Chrome coupe les longs textes, et la pause native ne marche pas sur Android.
 // Les consignes de route passent devant le récit, même en pause ; le récit reprend ensuite là où il s'était arrêté.
 const speech = { queue: [], i: 0, token: 0, live: null, done: null, urgent: null,
@@ -316,7 +327,7 @@ function hush() {
   paint();
 }
 function setPaused(p) {
-  paused = p;
+  paused = p; nowPlaying();
   $('pause').setAttribute('aria-label', p ? 'Reprendre' : 'Pause'); $('pause').classList.toggle('off', p);
   if (p) { if (!speech.urgent) { bookmark(); speech.token++; quiet(); } if (speech.next) guide(speech.next); status(nav ? 'Récits en pause, le guidage continue' : 'En pause'); }
   else { status(current ? 'Récit en cours' : 'À l’écoute du paysage…'); if (speech.done && !speech.urgent) sayNext(); }
@@ -416,6 +427,7 @@ $('photo').onerror = () => { $('photo').hidden = true; };
 function badge(name) { use($('badge').firstElementChild, name); }
 function credit(id) { $('source').hidden = !id; if (id) $('source').href = typeof id === 'string' ? `https://fr.wikipedia.org/wiki/${encodeURIComponent(id)}` : `https://fr.wikipedia.org/?curid=${id}`; }
 function startPart(list) {
+  nowPlaying($('title').textContent);
   status(current.asking ? 'À vous de jouer' : current.quiz ? 'La réponse' : 'Récit en cours');
   $('more').disabled = !current.lazy && current.from >= current.all.length;
   speak(list, () => {
@@ -697,7 +709,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
   mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true; owed = true; toldAt = Date.now();
-  openSound();
+  openSound(); nowPlaying('Aventuroad');
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   const hi = nav || kind === 'demo' ? 'C’est parti.' : 'C’est parti, sans destination.';
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : hi); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
@@ -718,7 +730,7 @@ function stop() {
   run++; speech.urgent = speech.next = null; hush(); $('search').hidden = false; if (demoDest) endNav(); mode = null; current = null; busy = false; paused = false;
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; clearInterval(gpsTimer); clearInterval(simTimer); lock?.release(); lock = null;
-  openSound(); me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
+  openSound(); nowPlaying('Aventuroad'); me.remove(); pos = null; places = []; fetchedAt = null; drawPlaces();
   if (!nav) line.setLatLngs([]);
   $('recenter').hidden = true; $('player').hidden = true; $('welcome').hidden = false; view();
 }
