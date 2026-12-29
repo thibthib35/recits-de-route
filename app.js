@@ -1370,4 +1370,14 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
   $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
+const VERSION = 24; $('version').textContent = `Aventuroad, version ${VERSION}`;
+if ('serviceWorker' in navigator) {
+  const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
+  const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };
+  sw.addEventListener('controllerchange', () => { stale = had; had = true; renew(); });
+  sw.register('sw.js', { updateViaCache: 'none' }).then(r => {
+    const look = () => { if (document.visibilityState === 'visible') { r?.update().catch(() => {}); renew(); } };
+    document.addEventListener('visibilitychange', look); setInterval(look, 60000);
+  }).catch(() => {});
+}
