@@ -6,6 +6,7 @@ import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
+import { DB, family, readCode, showCode, members, stories } from './family.js';
 
 const $ = id => document.getElementById(id);
 const WIKI = 'https://fr.wikipedia.org/w/api.php';
@@ -170,16 +171,17 @@ const SILENCE = URL.createObjectURL(new Blob([wav(new Float32Array(8000), 8000, 
 const players = [new Audio(), new Audio()];
 let player = players[0], playTimer = null;
 const GAP = .7;                   // secondes entre la fin d'une phrase et le début de la suivante
+let listening = null;             // histoire de famille en cours d'écoute
 let mute = null, unlocked = false, unlocking = false;
 function openSound() {
-  if (mode && !unlocked) {
+  if ((mode || listening) && !unlocked) {
     unlocking = true;
     // Remplacé par une vraie phrase avant la fin (AbortError) : le toucher a quand même compté
     Promise.all(players.map(p => { p.src = SILENCE; return p.play().then(() => true, e => e.name !== 'NotAllowedError'); }))
       .then(ok => { unlocked = ok.every(Boolean); unlocking = false; });
   }
   if (!IOS) return;
-  const on = prefs.silence === 'oui' && !!mode;
+  const on = prefs.silence === 'oui' && !!(mode || listening);
   try { if (navigator.audioSession) navigator.audioSession.type = on ? 'playback' : 'auto'; } catch { /* ancien iOS */ }
   if (!on) { mute?.pause(); return; }
   if (!mute) {
@@ -347,7 +349,7 @@ const talking = () => !!(speech.done || speech.urgent);
 
 // Une pépite est déjà écrite : résumé, histoire complète, ou histoire et suite selon la longueur choisie
 async function tell(place, hello, gem) {
-  const id = ++run;
+  const id = ++run; listening = null;
   hush(); if (paused) setPaused(false);
   busy = true; status(`Je me renseigne sur ${place.title}…`);
   let told, rest = [];
@@ -369,8 +371,9 @@ async function tell(place, hello, gem) {
   owed = false; toldAt = Date.now();
   sinceQuiz++; trip.push({ id: place.id, title: place.title, clue: texts ? told[0] : told[1] });
   const won = fresh ? [...collect(theme), ...(told.some(t => /légende/i.test(t)) ? collect('legend') : [])] : [];
-  log = [{ id: place.id, title: place.title, description: place.description, at: Date.now() }, ...log.filter(e => e.id !== place.id)].slice(0, 500);
+  log = [{ id: place.id, title: place.title, description: place.description, lat: place.lat, lon: place.lon, text: told.join(' ').slice(0, 1400), at: Date.now() }, ...log.filter(e => e.id !== place.id)].slice(0, 500);
   save('log', log);
+  if (mode === 'gps' && fresh) shareStories([{ ...place, text: told.join(' '), at: Date.now() }]);
   const intro = hello || opening(place, pos, pos.heading);
   $('story').hidden = false; $('title').textContent = place.title;
   $('where').textContent = hello ? 'Vous êtes ici' : intro.split(' : ')[0];
@@ -736,6 +739,7 @@ function start(kind) {
   keepAwake();
 }
 function stop() {
+  listening = null;
   run++; speech.urgent = speech.next = null; hush(); $('search').hidden = false; if (demoDest) endNav(); mode = null; current = null; busy = false; paused = false;
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; clearInterval(gpsTimer); clearInterval(simTimer); lock?.release(); lock = null;
@@ -828,10 +832,11 @@ for (const m of document.querySelectorAll('#moves input')) {
 $('grip').onclick = () => { const mini = document.body.classList.toggle('mini'); $('grip').setAttribute('aria-expanded', !mini); };
 $('silencerow').hidden = !IOS;
 function showTab(t) {
-  for (const k of ['stamps', 'places']) { $(k).hidden = k !== t; $('tab-' + k).setAttribute('aria-selected', k === t); }
+  for (const k of ['stamps', 'places', 'family']) { $(k).hidden = k !== t; $('tab-' + k).setAttribute('aria-selected', k === t); }
   $('wipe').hidden = t !== 'places' || !log.length;
+  if (t === 'family') { drawFamily(); refreshFamily(); }
 }
-$('tab-stamps').onclick = () => showTab('stamps'); $('tab-places').onclick = () => showTab('places');
+$('tab-stamps').onclick = () => showTab('stamps'); $('tab-places').onclick = () => showTab('places'); $('tab-family').onclick = () => showTab('family');
 $('forget').onclick = () => { for (const o of [votes, taste]) for (const k in o) delete o[k]; save('votes', votes); save('taste', taste); card(current?.quiz); $('forget').textContent = 'C’est oublié'; setTimeout(() => { $('forget').textContent = 'Oublier mes goûts'; }, 2500); };
 $('openlog').onclick = $('openlog2').onclick = () => {
   const ol = document.querySelector('#log ol');
@@ -857,6 +862,132 @@ $('openlog').onclick = $('openlog2').onclick = () => {
 $('wipe').onclick = () => {
   if (!$('wipe').dataset.sure) { $('wipe').dataset.sure = 1; $('wipe').textContent = 'Toucher encore pour tout effacer'; return; }
   log = []; heard.clear(); stats = {}; save('log', log); save('stats', stats); $('log').close(); drawPlaces(); };
+
+// ---------- Famille ----------
+const local = location.hostname === 'localhost' && load('familyDB', '');       // essais sur ordinateur
+const fam = family({ load, save, base: local || DB });
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const face0 = m => { const e = el('i', 'who', m.letter); e.style.background = m.color; return e; };
+let onlyWho = null, opened = null, fmap = null, fpins = null, famTimer = null;
+const sayDay = t => {
+  const n = Math.round((new Date().setHours(12, 0, 0, 0) - t) / 864e5);
+  return n <= 0 ? 'aujourd’hui' : n === 1 ? 'hier' : 'le ' + new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', ...(n > 300 && { year: 'numeric' }) });
+};
+function shareStories(list) {
+  if (!fam.ready || !fam.me) return;
+  fam.add(list.filter(e => e.text && Number.isFinite(e.lat) && Number.isInteger(e.id)));
+  clearTimeout(famTimer); famTimer = setTimeout(() => fam.sync().catch(() => {}), 3000);
+}
+addEventListener('online', () => { if (fam.waiting) fam.sync().catch(() => {}); });
+async function refreshFamily() {
+  if (!fam.me) return;
+  try { await fam.sync(); $('famstate').textContent = ''; }
+  catch { $('famstate').textContent = navigator.onLine ? 'Le carnet commun ne répond pas. Voici la dernière version reçue.' : 'Pas de réseau. Voici la dernière version reçue.'; }
+  drawFamily();
+}
+// Écoute d'une histoire, à l'arrêt comme en route ; toucher à nouveau l'arrête
+function hear(s) {
+  const same = listening === s.key;
+  run++; busy = false; hush(); listening = null;
+  if (same) { quietUntil = Date.now() + 15000; openSound(); return drawHear(); }
+  listening = s.key; if (paused) setPaused(false); openSound();
+  const who = `${s.who.id === fam.me?.id ? 'Vous' : s.who.name}, ${sayDay(s.at)} : ${s.title}.`;
+  if (mode) { current = { place: { id: null }, all: [], from: 0, street: true }; $('story').hidden = false; $('title').textContent = s.title; $('where').textContent = 'Carnet de famille'; badge('town'); $('photo').hidden = true; credit(s.place); card(); $('votes').hidden = true; $('more').disabled = true; }
+  nowPlaying(s.title);
+  speak([who, ...s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/)], () => { listening = null; quietUntil = Date.now() + +prefs.gap * 1000; openSound(); drawHear(); if (mode) status('Récit terminé. Le prochain viendra tout seul.'); });
+  drawHear();
+}
+const drawHear = () => document.querySelectorAll('.hear').forEach(b => { b.textContent = b.dataset.key === listening ? 'Arrêter' : 'Écouter'; });
+function hearButton(s) { const b = el('button', 'hear', 'Écouter'); b.type = 'button'; b.dataset.key = s.key; b.onclick = () => hear(s); return b; }
+function drawChips() {
+  const list = members(fam.data);
+  for (const box of document.querySelectorAll('.chips')) box.replaceChildren(...list.map(m => {
+    const b = el('button'); b.type = 'button'; b.append(face0(m), m.id === fam.me?.id ? `${m.name} (vous)` : m.name);
+    b.setAttribute('aria-pressed', onlyWho === m.id);
+    b.onclick = () => { onlyWho = onlyWho === m.id ? null : m.id; drawFamily(); if ($('fammap').open) drawFamilyMap(true); };
+    return b;
+  }));
+}
+function drawFamily() {
+  $('famjoin').hidden = !!fam.me; $('famhome').hidden = !fam.me;
+  if (!fam.me) return;
+  if (onlyWho && !fam.data?.m?.[onlyWho]) onlyWho = null;
+  drawChips();
+  const list = stories(fam.data, onlyWho).slice(0, 300);
+  $('openmap').disabled = !stories(fam.data).length;
+  if (!list.length && !$('famstate').textContent) $('famstate').textContent = fam.data ? 'Aucune découverte pour l’instant. La prochaine histoire entendue en route apparaîtra ici.' : 'Je cherche vos découvertes…';
+  document.querySelector('#famhome ol').replaceChildren(...list.map(s => {
+    const li = el('li'), d = el('div'), t = el('button', 'story'), more = el('div');
+    t.type = 'button'; t.append(el('b', '', s.title), el('small', '', `${s.who.id === fam.me.id ? 'Vous' : s.who.name}, ${sayDay(s.at)}`));
+    const show = on => { more.replaceChildren(...(on ? [el('p', '', s.text), hearButton(s)] : [])); t.setAttribute('aria-expanded', on); drawHear(); };
+    t.onclick = () => { opened = opened === s.key ? null : s.key; drawFamily(); };
+    d.append(t, more); li.append(face0(s.who), d); show(opened === s.key); return li;
+  }));
+  drawHear();
+}
+function drawFamilyMap(fit) {
+  drawChips(); fpins.clearLayers(); $('fmcard').hidden = true;
+  const list = stories(fam.data, onlyWho), at = new Map();
+  for (const s of list) {
+    const n = at.get(s.place) || 0; at.set(s.place, n + 1);        // même lieu, plusieurs personnes : côte à côte
+    L.marker(s, { icon: L.divIcon({ className: 'fpin', html: face0(s.who), iconSize: [38, 38], iconAnchor: [19 - n * 26, 19] }), title: s.title, alt: `${s.title}, ${s.who.name}` })
+      .on('click', () => {
+        const x = el('button', 'hear', 'Fermer'); x.type = 'button'; x.onclick = () => { $('fmcard').hidden = true; }; x.classList.remove('hear'); x.style.marginLeft = '8px'; x.style.minHeight = '44px';
+        $('fmcard').replaceChildren(el('small', '', `${s.who.id === fam.me.id ? 'Vous' : s.who.name}, ${sayDay(s.at)}`), el('h2', '', s.title), el('p', '', s.text), hearButton(s), x);
+        $('fmcard').hidden = false; $('fmcard').scrollTop = 0; drawHear(); fmap.panTo(s);
+      }).addTo(fpins);
+  }
+  if (fit && list.length) fmap.fitBounds(L.latLngBounds(list), { paddingTopLeft: [40, 100], paddingBottomRight: [40, 60], maxZoom: 12 });
+}
+$('openmap').onclick = () => {
+  $('fammap').showModal();
+  if (!fmap) {
+    fmap = L.map('fmap', { zoomControl: false }).setView([46.8, 2.4], 5);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© contributeurs OpenStreetMap' }).addTo(fmap);
+    fpins = L.layerGroup().addTo(fmap);
+  }
+  fmap.invalidateSize(); drawFamilyMap(true);
+};
+$('famcode').oninput = () => { $('famgo').textContent = $('famcode').value.trim() ? 'Rejoindre le groupe' : 'Créer notre groupe'; };
+$('famjoin').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('famname').value.trim(), typed = $('famcode').value.trim(), code = typed && readCode(typed);
+  if (!name) return;
+  if (typed && !code) return toast('Ce code est incomplet');
+  $('famgo').disabled = true;
+  try {
+    if (code) await fam.join(code, name); else await fam.create(name);
+    if ($('fampast').checked) {
+      const by = new Map(gems.map(g => [g.id, g]));
+      fam.add(log.map(l => { const g = by.get(l.id); return { ...l, lat: l.lat ?? g?.lat, lon: l.lon ?? g?.lon, text: l.text || g?.texts.join(' ') }; }).filter(l => l.text && Number.isFinite(l.lat) && Number.isInteger(l.id)));
+    }
+    $('famcode').value = ''; $('famcode').oninput(); drawFamily(); await refreshFamily();
+    if (!code) toast('Groupe créé. Invitez la famille !');
+  } catch (err) { toast(err.message === 'inconnu' ? 'Aucun groupe avec ce code' : 'Pas de réponse, réessayez'); }
+  $('famgo').disabled = false;
+};
+$('invite').onclick = async () => {
+  const link = `${location.origin}${location.pathname}#famille=${fam.me.code}`;
+  const text = `Rejoins notre carnet de famille dans Aventuroad : ${link}\n\nSi l’application est déjà sur ton écran d’accueil, ouvre-la, puis Carnet, Famille, et colle ce code : ${showCode(fam.me.code)}`;
+  try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); toast('Invitation copiée'); } }
+  catch (e) { if (e.name !== 'AbortError') $('famstate').textContent = `Code du groupe : ${showCode(fam.me.code)}`; }
+};
+$('famleave').onclick = async () => {
+  const b = $('famleave');
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore pour tout retirer'; setTimeout(() => { b.dataset.sure = ''; b.textContent = 'Quitter le groupe et retirer mes lieux'; }, 4000); return; }
+  try { await fam.leave(); toast('Vous avez quitté le groupe'); } catch { return toast('Pas de réseau, réessayez'); }
+  drawFamily();
+};
+$('log').addEventListener('close', () => { if (listening && !mode) { hush(); listening = null; openSound(); nowPlaying(); } });
+if (fam.ready) {
+  $('tab-family').hidden = false;
+  const code = /^#famille=/.test(location.hash) && readCode(location.hash);
+  if (code) {
+    history.replaceState(null, '', location.pathname);
+    if (!fam.me) { $('openlog2').click(); showTab('family'); $('famcode').value = code; $('famcode').oninput(); }
+  }
+  if (fam.waiting) fam.sync().catch(() => {});
+}
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });

@@ -1,0 +1,35 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "g": {
+      "$code": {
+        ".read": "$code.matches(/^[a-km-np-z2-9]{16}$/)",
+        "m": {
+          "$qui": {
+            ".write": "$code.matches(/^[a-km-np-z2-9]{16}$/)",
+            ".validate": "$qui.matches(/^[a-z2-9]{8}$/) && newData.hasChildren(['n', 'at'])",
+            "n": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 24" },
+            "at": { ".validate": "newData.isNumber()" },
+            "$autre": { ".validate": false }
+          }
+        },
+        "s": {
+          "$quoi": {
+            ".write": "$code.matches(/^[a-km-np-z2-9]{16}$/)",
+            ".validate": "$quoi.matches(/^[a-z2-9]{8}_[0-9]{1,12}$/) && newData.hasChildren(['m', 't', 'la', 'lo', 'at', 'x'])",
+            "m": { ".validate": "newData.isString() && newData.val().length == 8" },
+            "t": { ".validate": "newData.isString() && newData.val().length <= 150" },
+            "d": { ".validate": "newData.isString() && newData.val().length <= 200" },
+            "x": { ".validate": "newData.isString() && newData.val().length <= 1500" },
+            "la": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+            "lo": { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+            "at": { ".validate": "newData.isNumber()" },
+            "$autre": { ".validate": false }
+          }
+        },
+        "$autre": { ".validate": false }
+      }
+    }
+  }
+}
