@@ -1,5 +1,7 @@
 # Aventuroad
 
+*L’ode aux routes et à leurs histoires*
+
 Application web installable : une voix raconte les lieux que l'on traverse.
 
 - `npm start` puis http://localhost:8080 ; `npm test` pour les tests. Aucune dépendance à installer.
