@@ -1,7 +1,7 @@
 import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote, remarkable, passages, compose, paragraphs, LENGTHS, lengthOf, pickGem, nameKey } from './core.js';
 import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
-import { streetsNear, common, knownKind, riddle, person, trusted, overpassQuery, readOverpass, readSign } from './streets.js';
+import { streetsNear, common, knownKind, riddle, person, trusted, tribute, overpassQuery, readOverpass, readSign } from './streets.js';
 import { figure } from './noms.js';
 import { exchange, guess, grave } from './duo.js';
 import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
@@ -53,8 +53,13 @@ let paused = false, busy = false, quietUntil = 0;
 let net = null, netAt = null, netRetry = 0, netFails = 0, signRetry = 0, netBusy = false;   // rues autour de nous
 let commune = '', streetQuiet = 0;
 let lastStreet = 0, sinceQuiz = 0; const trip = [];     // lieux racontés pendant ce trajet, pour les questions de mémoire
-const missed = new Set(), toldStreets = new Set(), toldPhrases = new Set(load('phrases', []));
-const remember = t => { toldPhrases.add(t); save('phrases', [...toldPhrases].slice(-300)); };
+const missed = new Set(), toldStreets = new Set(), tripPhrases = new Set();
+// Explications de rues déjà données, avec leur date. Les anciennes listes, sans date, comptent comme oubliées :
+// une même phrase servait une seule fois pour toujours, et les rues finissaient par se taire.
+const explained = (d => new Map(Array.isArray(d) ? [] : Object.entries(d)))(load('phrases', {}));
+const remember = (...keys) => { for (const k of keys) { tripPhrases.add(k); explained.delete(k); explained.set(k, Date.now()); } save('phrases', Object.fromEntries([...explained].slice(-600))); };
+const known = (street, phrase) => tripPhrases.has(phrase) || within(explained.get(phrase), .8) || within(explained.get('rue ' + street), 2.8);
+const within = (at, days) => at > Date.now() - days * 864e5;
 let run = 0;                     // change à chaque nouveau récit : annule les réponses en retard
 let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest = false;
 let watchId = null, simTimer = null, lock = null;
@@ -190,8 +195,10 @@ async function getJSON(url, more) {
 // L'encyclopédie limite le nombre de demandes : ce qui a été lu est gardé un mois, et après un refus on attend de plus en plus longtemps
 const MONTH = 30 * 864e5;
 let wikiUntil = 0, wikiFails = 0;
+// Au réveil du téléphone, cette réserve peut ne jamais répondre : passé trois secondes, on lit en ligne
+const soon = (p, ms = 3000) => Promise.race([p, new Promise(r => setTimeout(r, ms, null))]);
 async function reread(url) {
-  try { const r = await (await caches.open('lectures')).match(url); return r && Date.now() - r.headers.get('x-date') < MONTH ? await r.json() : null; } catch { return null; }
+  try { const r = await soon(caches.open('lectures').then(c => c.match(url))); return r && Date.now() - r.headers.get('x-date') < MONTH ? await r.json() : null; } catch { return null; }
 }
 async function retain(url, d) {
   try {
@@ -723,7 +730,7 @@ async function refreshNet() {
     if (full) netRetry = Date.now() + Math.max(Math.min(600, 60 * 2 ** netFails++), e.wait || 0) * 1000; else signRetry = Date.now() + 45000;
   } finally { netBusy = false; }
 }
-const ABOUT = { prop: 'extracts|pageprops', ppprop: 'disambiguation', explaintext: 1, exsectionformat: 'wiki', redirects: 1 };
+const ABOUT = { prop: 'extracts|pageprops|description', ppprop: 'disambiguation', explaintext: 1, exsectionformat: 'wiki', redirects: 1 };
 async function page(title) {
   const p = (await wiki({ ...ABOUT, titles: title })).query?.pages?.[0];
   return p && !p.missing && p.extract && p.pageprops?.disambiguation == null ? p : null;
@@ -731,19 +738,29 @@ async function page(title) {
 // Ce qu'on peut dire d'une rue, du plus sûr au plus général
 async function streetStory(s) {
   // D'abord ce qui est déjà dans l'application
-  const star = figure(s.name); if (star) return star;
-  const who = person(s.name);
-  const word = common(s.name); if (word) return word;
+  const star = !s.place && figure(s.name); if (star) return star;
+  const who = s.place ? null : person(s.name);
+  const word = common(s.name, pos, s.place); if (word) return word;
   try { const it = await readStreet(s, who); if (it) return it; }
   catch { missed.add(s.name + commune); }
+  if (s.place) return null;
   const kind = knownKind(s.name); return kind && { all: [kind] };
+}
+const LATER = { later: true };
+async function named(id) {
+  const q = new URLSearchParams({ action: 'wbgetentities', format: 'json', origin: '*', ids: id, props: 'sitelinks', sitefilter: 'frwiki' });
+  return (await getJSON('https://www.wikidata.org/w/api.php?' + q).catch(() => null))?.entities?.[id]?.sitelinks?.frwiki?.title || '';
 }
 async function readStreet(s, who) {
   if (rare()) {
-    if (!who || Date.now() - readAt < 6000) return null;
+    const tagged = /^Q\d+$/.test(s.wikidata); if (!who && !tagged) return null;
+    if (Date.now() - readAt < 6000) return LATER;      // une lecture à la fois : cette rue sera reprise dans un instant
     readAt = Date.now();
-    const p = await page(who), parts = p && trusted(s.name, who, p.title, p.extract) && remarkable(p.extract);
-    return parts ? { id: p.pageid, all: [`Sans doute en hommage à ${p.title}.`, ...parts] } : null;
+    // Le plan dit parfois lui-même de qui il s'agit : plus sûr que le nom seul
+    const title = tagged && await named(s.wikidata), p = title ? await page(title) : who && await page(who);
+    if (!p || !title && !trusted(s.name, who, p.title, p.extract)) return null;
+    const all = tribute(p, remarkable(p.extract), !!title);
+    return all && { id: p.pageid, all };
   }
   if (s.wikidata || s.origin) {
     let title = '', desc = s.origin;
@@ -772,15 +789,18 @@ async function street() {
   if (!s) return false;
   const id = run, found = await streetStory(s);
   if (id !== run) return true;
+  if (found === LATER) return false;
   toldStreets.add(s.name + commune);
   const ask1 = prefs.quiz !== 'non' && sinceQuiz >= 2 && riddle(s.name, found);
-  if (ask1 && !toldPhrases.has(ask1.why)) { remember(ask1.why); collect('sign'); ask(ask1, s.name); return true; }
-  if (!found || toldPhrases.has(found.all[0])) return false;   // la même blague ne sert qu'une fois
-  remember(found.all[0]);
+  if (ask1 && !known(s.name, ask1.why)) { remember(ask1.why, 'rue ' + s.name); collect('sign'); ask(ask1, s.name); return true; }
+  // Un même mot revient souvent dans un pays, « la Ville », « le Clos » : on change de phrase, puis on se tait
+  const line = found && [found.all[0], ...(found.others || [])].find(t => !known(s.name, t)); if (!line) return false;
+  if (found.others) found.all = [line];
+  remember(found.all[0], 'rue ' + s.name);
   const n = rare() ? found.all.length : found.id ? (found.sure === false ? 3 : 2) : found.all.length;
   current = { place: { id: null }, all: found.all, from: n, street: true, key: 'r' + s.name, theme: 'sign' };
   sinceQuiz++; lastStreet = Date.now(); const won = collect('sign');
-  $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = 'Le nom de la rue';
+  $('story').hidden = false; $('title').textContent = s.name; $('where').textContent = s.place ? 'Le nom du lieu-dit' : 'Le nom de la rue';
   badge('sign'); $('photo').hidden = true; credit(found.id); drawPlaces();
   const said = found.all.slice(0, n), duo = found.id ? around('sign', said, false) : { apres: [] };
   card(); startPart([...(still() ? [] : [`${s.name}.`]), ...said, ...duo.apres, ...won]);
@@ -813,8 +833,12 @@ async function tellStop(p) {
     if (id === run) await tell(places.find(x => x.id === p.id) || p, null, parts);
   } catch (e) { if (id === run) { busy = false; offline(e); } }
 }
+let stuck = 0;
 // Le cœur : faut-il raconter quelque chose maintenant ?
 async function think() {
+  // Un récit qui n'arrive jamais ne doit pas bloquer les suivants
+  if (!busy || talking() || paused) stuck = 0;
+  else if (Date.now() - (stuck ||= Date.now()) > 45000) { stuck = 0; run++; busy = false; status('Ce récit n’arrive pas. J’en prends un autre.'); return instead(); }
   if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav.access || nav, pos.speed))) return;
   if (still() && tooFast) return status(HURRY);
   const id = run;
@@ -1038,7 +1062,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 const go = () => nav?.access ? 'C’est parti. Je vous guide d’abord jusqu’au départ de la balade.' : 'C’est parti.';
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
-  mode = kind; pos = null; net = netAt = null; netRetry = netFails = signRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); missed.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = 0; follow = true; owed = true; toldAt = Date.now();
+  mode = kind; pos = null; net = netAt = null; netRetry = netFails = signRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); tripPhrases.clear(); missed.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = 0; follow = true; owed = true; toldAt = Date.now();
   crossBy = kind === 'gps' ? Date.now() + 120000 : 0; if (fam.me && kind === 'gps') fam.sync().catch(() => {});
   me.setIcon(meIcon());
   openSound(); nowPlaying('Aventuroad');
@@ -1699,7 +1723,7 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 32; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 33; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };

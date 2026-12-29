@@ -1,5 +1,6 @@
 // Petites phrases sur les noms de rues. Fonctionne sans réseau pour les noms les plus courants.
-import { offPath, nameKey } from './core.js';
+import { offPath, nameKey, sentences, forVoice } from './core.js';
+import { word } from './mots.js';
 
 // Une phrase n'est dite que si le nom ENTIER correspond. « Rue des Moulins » parle de moulins, « Rue Jean Moulin » jamais.
 // Dans le doute, l'application se tait : mieux vaut pas d'explication qu'une explication fausse.
@@ -69,21 +70,23 @@ const WHOLE = [
   [/^rue neuve$/, "La rue Neuve ne l'est sans doute plus depuis longtemps. Personne n'a osé le lui dire."],
   [/^route de (?:paris|rennes|nantes|brest|quimper|lorient|vannes|dinan|dinard|saint malo|fougeres|angers|tours|poitiers|limoges|bordeaux|toulouse|lyon|marseille|lille|dunkerque|calais|rouen|caen|orleans|blois|chartres|foix|montauban|cahors|chateauroux)$/, "Cette route dit simplement où elle mène. Avant les panneaux, c'était le plus pratique."],
 ];
-const LIST = NAMES.map(([re, say, q, choices]) => ({ re: new RegExp(`^(?:${re})$`), all: [say], quiz: q && { q, choices } }));
+const LIST = NAMES.map(([re, say, q, choices]) => ({ re: new RegExp(`^(?:${re})$`), all: [say], quiz: q && { q, choices }, vague: /^Un nom d/.test(say) }));
 // Seulement l'histoire du mot « rue », « avenue »… : toujours vrai, mais ne dit rien du nom
 const KINDS = [
   [/^impasse/, "Impasse : on devrait dire cul-de-sac, mais Voltaire trouvait le mot si vulgaire qu'il a défendu « impasse »."],
   [/^(boulevard|bd)/, "Le mot boulevard vient du néerlandais « bolwerk », le rempart. Beaucoup ont été tracés à la place des anciennes fortifications."],
-  [/^(rue|ruelle)/, "Le mot rue vient du latin « ruga », qui veut dire la ride. Vous roulez donc sur une ride de la ville."],
+  [/^(rue|ruelle)/, "Le mot rue vient du latin « ruga », qui veut dire la ride. Vous êtes donc sur une ride de la ville."],
   [/^avenue/, "Le mot avenue vient du vieux verbe « avenir », qui voulait dire arriver. C'est donc, au départ, le chemin par lequel on arrive."],
   [/^quai/, "Un quai servait à charger et décharger les bateaux. Imaginez ici des tonneaux, des cordages et quelques jurons."],
 ];
-// Nom commun reconnu : { all, quiz? }, ou null
-export function common(name) {
+// Nom commun reconnu : { all, quiz? }, ou null. at : où l'on est ; place : lieu-dit, sans « rue » devant
+export function common(name, at, place) {
+  if (place) return word(name, at, true);
   const [type, rest] = split(name), whole = type ? `${type} ${rest}`.trim() : rest;
   const w = WHOLE.find(([re]) => re.test(whole)); if (w) return { all: [w[1]] };
   if (type === 'route' && rest === 'de verdun') return null;      // une direction, pas la bataille
-  return type && LIST.find(x => x.re.test(rest)) || null;
+  const known = type && LIST.find(x => x.re.test(rest));
+  return known && !known.vague ? known : word(name, at) || known || null;      // « des Mésanges » : la mésange d'abord, les oiseaux en général sinon
 }
 export const knownKind = name => { const [type] = split(name); return type && KINDS.find(([re]) => re.test(type))?.[1] || null; };
 // La question du quiz vient toujours de la même fiche que l'explication : elles ne peuvent plus se contredire
@@ -98,7 +101,7 @@ export function person(name) {
   if (rank) rest = rest.slice(rank[0].length);
   else if (/^((du|de|des|la|le|les|aux?)\s|[dl]['’])/i.test(rest)) return null;
   const words = rest.split(' ');
-  return words.length >= 2 && words.length <= 5 && /^[A-ZÀ-Þ]/.test(words[0]) && /^[A-ZÀ-Þ]/.test(words.at(-1)) && !/\d/.test(rest) ? rest : null;
+  return words.length >= 2 && words.length <= 5 && /^[A-ZÀ-Þ]/.test(words[0]) && /^[A-ZÀ-Þ]/.test(words.at(-1)) && !/\d/.test(rest) ? rest.replace(/\p{Lu}{2,}/gu, w => /^[IVXLC]+$/.test(w) ? w : w[0] + w.slice(1).toLowerCase()) : null;      // « PAUL FÉVAL » → « Paul Féval »
 }
 export const isPerson = extract => /(?<!\p{L})(née?|morte?)(?!\p{L})|\(\s*\d{3,4}\s*[-–]\s*\d{3,4}/u.test(extract.slice(0, 700));
 // Un article trouvé seulement par le nom peut parler d'un homonyme. On ne le croit que si la personne est célèbre
@@ -113,18 +116,32 @@ export function trusted(street, who, title, extract) {
     && JOBS.every(([title, job]) => !title.test(rest) || job.test(lead));
 }
 
+// Ce qu'on dit d'une personne : qui c'était, puis ce qu'elle a fait de plus marquant. Jamais sa mort.
+const DID = /(?<!\p{L})(premi[eè]re?s?(?! guerre)|seule?|uniques?|célèbres?|connue?s? pour|invent(?:eure?|rice|a|é\p{L}*)|fond[ea]\p{L}*|cré[eéa]\p{L}*|découv\p{L}+|record\p{L}*|remport\p{L}+|champion\p{L}*|pri[xs] \p{Lu}\p{L}+|pionni\p{L}+|chef-d.œuvre|auteure? d\p{L}*|autrice d\p{L}*|surnomm\p{L}+|à l.origine)(?!\p{L})/iu;
+const DEATH = /(?<!\p{L})(née?s?|mort\p{L}*|meur\p{L}+|mour\p{L}+|décè\p{L}+|décéd\p{L}+|tuée?s?|assassin\p{L}+|fusill\p{L}+|exécut\p{L}+|suicid\p{L}+|déport\p{L}+|guillotin\p{L}+|disparaî\p{L}+|accident\p{L}*|cancer|noyée?|viols?|violée?s?|tortur\p{L}+|génocid\p{L}+|massacr\p{L}+|nazi\p{L}*|collabor\p{L}+|antisémit\p{L}+|inhum\p{L}+|enterr\p{L}+|avort\p{L}+|sexu\p{L}+|érotiq\p{L}+|Mauthausen|Auschwitz)(?!\p{L})/iu;
+export function tribute(p, striking, sure) {
+  const human = isPerson(p.extract), title = p.title.replace(/\s*\(.*\)$/, '');
+  const job = forVoice(p.description || '').replace(/\s*\([^)]*\)/g, '').replace(/,? ?(?<!\p{L})(née?|morte?|\d{3,4})(?!\p{L}).*$/u, '').replace(/(?: (?:de|du|des|en|à|au|entre|depuis|vers|et))+$/, '').trim();
+  const plain = human && /^\p{Ll}/u.test(job) && job.length < 90 && !DEATH.test(job) && !/homonym|page|article/.test(job);
+  const lead = `${human ? sure ? 'En hommage à' : 'Sans doute en hommage à' : 'Ce nom évoque'} ${title}${plain ? ', ' + job : ''}.`;
+  if (striking) return [lead, ...striking];
+  const intro = p.extract.split(/\n==/)[0].split('\n').flatMap(l => sentences(forVoice(l))).slice(1, 9);
+  const best = intro.filter(t => t.length > 35 && t.length < 260 && /[.!?…»]$/.test(t) && DID.test(t) && !DEATH.test(t) && !/wikip/i.test(t) && (t.match(/\d+/g) || []).length < 4)[0];
+  return best ? [lead, best] : plain ? [lead] : null;
+}
+
 // Rues à portée, de la plus proche à la plus lointaine
 export function streetsNear(pos, streets, reach = 25) {
   const by = new Map();
   for (const s of streets) {
     const d = offPath(pos, s.path);
-    if (d <= reach && d < (by.get(s.name)?.d ?? Infinity)) by.set(s.name, { ...s, d });
+    if (d <= (s.reach || reach) && d < (by.get(s.name)?.d ?? Infinity)) by.set(s.name, { ...s, d });
   }
   return [...by.values()].sort((a, b) => a.d - b.d);
 }
 
 export const overpassQuery = (p, radius) => `[out:json][timeout:15];
-way(around:${radius},${p.lat.toFixed(5)},${p.lon.toFixed(5)})[highway][name];out tags geom;
+(way(around:${radius},${p.lat.toFixed(5)},${p.lon.toFixed(5)})[highway][name];node(around:${radius},${p.lat.toFixed(5)},${p.lon.toFixed(5)})[place~"^(hamlet|isolated_dwelling|locality)$"][name];);out tags geom;
 is_in(${p.lat.toFixed(5)},${p.lon.toFixed(5)})->.a;area.a[boundary=administrative][admin_level=8];out tags;`;
 
 export function readOverpass(d) {
@@ -132,6 +149,7 @@ export function readOverpass(d) {
   for (const e of d.elements || []) {
     const t = e.tags || {};
     if (e.type === 'area') out.commune = { name: t.name, wiki: t.wikipedia?.startsWith('fr:') ? t.wikipedia.slice(3) : t.name };
+    else if (e.type === 'node') streets.push({ name: t.name, path: [{ lat: e.lat, lon: e.lon }, { lat: e.lat, lon: e.lon }], reach: 120, place: true, origin: '', wikidata: '' });      // lieu-dit
     else if (e.geometry?.length > 1) streets.push({
       name: t.name, path: e.geometry, origin: t['name:etymology'] || '',
       wikidata: (t['name:etymology:wikidata'] || '').split(';')[0].trim(),
