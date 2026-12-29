@@ -44,7 +44,7 @@
 </header>
 
 <main id="sheet">
-  <aside id="siwis" hidden><svg class="i" aria-hidden="true"><use href="#i-wave"/></svg><p id="siwistext" role="status"></p><button id="getsiwis">Installer</button><i id="siwisbar"></i></aside>
+  <aside id="siwis" hidden><svg class="i" aria-hidden="true"><use href="#i-wave"/></svg><p id="siwistext" role="status"></p><button id="nosiwis" hidden>Non merci</button><button id="getsiwis">Installer</button><i id="siwisbar"></i></aside>
   <aside id="moved" hidden><p>Aventuroad a une nouvelle adresse. Emportez votre carnet.</p><button id="openmove">Déménager</button></aside>
   <section id="welcome">
     <h1>Aventuroad</h1>
@@ -128,7 +128,7 @@
   <ol><li><b>Copiez votre carnet.</b><button id="copylog" class="main">Copier mon carnet</button></li>
   <li><b>Ouvrez la nouvelle adresse</b> dans Safari (iPhone) ou Chrome (Android), puis ajoutez-la à l’écran d’accueil.<a id="newhome" target="_blank" rel="noopener">aventuroad.github.io</a></li>
   <li><b>Dans la nouvelle application</b>, allez dans Réglages, Reprendre un carnet, et collez.</li></ol>
-  <p class="fine">Réinstallez aussi la voix de Siwis. Supprimez l’ancienne application seulement quand votre carnet est arrivé.</p>
+  <p class="fine">Réinstallez aussi les voix. Supprimez l’ancienne application seulement quand votre carnet est arrivé.</p>
 </dialog>
 <dialog id="set"><div class="top"><h2>Réglages</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <h3>Les récits</h3><div class="group">
@@ -145,9 +145,10 @@
   <label><span>Questions de famille</span><select id="famquiz"><option value="oui">Oui, dans le quiz</option><option value="non">Non</option></select></label></div>
   <p class="fine" style="margin-top:8px">Au départ d’un trajet, la voix raconte une découverte faite par quelqu’un d’autre. Les histoires écrites par la famille sont racontées quand vous passez près du lieu.</p></div>
   <h3>La voix</h3><div class="group">
-  <label><span>Voix</span><select id="voice"></select></label>
+  <label><span>Les récits</span><select id="voice"></select></label>
+  <label><span>La route</span><select id="roadvoice"><option value="autre">Une autre voix</option><option value="meme">La même voix</option></select></label>
   <label><span>Vitesse</span><select id="rate"><option value="0.85">Lente</option><option value="1">Normale</option><option value="1.15">Rapide</option></select></label>
-  <label id="silencerow"><span>iPhone en silencieux</span><select id="silence"><option value="oui">Parler quand même</option><option value="non">Rester muet</option></select></label></div>
+  <label id="silencerow"><span>En silencieux</span><select id="silence"><option value="oui">Parler quand même</option><option value="non">Rester muet</option></select></label></div>
   <h3>Circulation en direct</h3>
   <form id="live"><p class="fine" id="livestate" role="status"></p>
   <div id="liveoff"><input id="livekey" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Clé TomTom" placeholder="Collez votre clé TomTom"><button class="main">Vérifier et activer</button></div>
@@ -161,7 +162,7 @@
   <textarea id="taken" rows="2" aria-label="Carnet copié" placeholder="Toucher longuement, puis Coller" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea><button>Reprendre ce carnet</button><p class="fine" id="takestate" role="status"></p></form>
   <h3>Vos données</h3>
   <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches (à Photon, de Komoot, quand le plan des rues ne répond pas), et aux services d’itinéraires d’OpenStreetMap si vous choisissez une destination ou une balade. Avec une clé TomTom, les trajets en voiture passent par TomTom. Le carnet et les réglages restent sur ce téléphone, sauf ce que vous partagez dans le groupe famille. Si vous touchez Dicter sur Android, votre voix est transcrite par le service de reconnaissance du navigateur (Google sur Chrome).</p>
-  <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Circulation : © TomTom. Rues et carte : © contributeurs OpenStreetMap.</p>
+  <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0). Voix Pierre : corpus UPMC, MaryTTS (CC BY-SA 4.0). Moteurs Piper et eSpeak NG. Circulation : © TomTom. Rues et carte : © contributeurs OpenStreetMap.</p>
   <p class="fine" id="version"></p>
 </dialog>
 <script src="vendor/leaflet.js"></script>

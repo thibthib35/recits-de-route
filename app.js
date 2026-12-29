@@ -6,7 +6,7 @@ import { figure } from './noms.js';
 import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
 import { cleanKey, validKey, liveURL, reassess, readLive, placeJams, warn, keepSaid, minutes, place as onRoute, limitAt, lanesAt, laneText } from './traffic.js';
 import { roadAhead, prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
-import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
+import { siwis, pierre, other, installed, risky, weight, loadVoice, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
 import { HOME, pack as packMove, unpack, explain, restore } from './move.js';
@@ -25,7 +25,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', cross: 'oui', ours: 'oui', famquiz: 'oui', avoid: '', orient: 'route', flow: 'oui', panel: 'petit', ...load('prefs', {}) };
+const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', roadvoice: 'autre', cross: 'oui', ours: 'oui', famquiz: 'oui', avoid: '', orient: 'route', flow: 'oui', panel: 'petit', ...load('prefs', {}) };
 prefs.len = lengthOf(prefs.len);
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
@@ -265,8 +265,8 @@ const synth = window.speechSynthesis;
 let voices = [];
 function loadVoices() {
   voices = (synth?.getVoices() || []).filter(v => /^fr/i.test(v.lang));
-  $('voice').replaceChildren(new Option('Siwis (naturelle)', ''), new Option('Voix du téléphone', 'sys'), ...voices.map(v => new Option(v.name, v.voiceURI)));
-  $('voice').value = prefs.voice === 'sys' || voices.some(v => v.voiceURI === prefs.voice) ? prefs.voice : '';
+  $('voice').replaceChildren(new Option('Siwis (femme)', ''), new Option('Pierre (homme)', 'pierre'), new Option('Voix du téléphone', 'sys'), ...voices.map(v => new Option(v.name, v.voiceURI)));
+  $('voice').value = ['sys', 'pierre'].includes(prefs.voice) || voices.some(v => v.voiceURI === prefs.voice) ? prefs.voice : '';
 }
 loadVoices(); synth?.addEventListener?.('voiceschanged', loadVoices);
 
@@ -319,7 +319,20 @@ function bookmark() {
   const n = speech.now; speech.now = null;
   if (n) speech.mark = { text: n.text, kind: n.kind, at: n.at() };
 }
-const natural = () => siwis.state === 'ready' && prefs.voice === '';
+// Les récits ont une voix, la route a l'autre : on sait tout de suite si c'est une histoire ou une direction
+const teller = () => prefs.voice === '' ? siwis : prefs.voice === 'pierre' ? pierre : null;      // null : voix du téléphone
+const twoVoices = () => prefs.roadvoice !== 'meme';
+function natural(road) {
+  const v = teller(); if (!v) return null;
+  return (road && twoVoices() ? [other(v), v] : [v, other(v)]).find(x => x.state === 'ready') || null;
+}
+const sexOf = v => !v ? '' : /thomas|nicolas|daniel|jacques|henri|claude|paul|antoine|alain|gérard|rémy|yves|maurice|jérôme/i.test(v.name) ? 'm' : /am[ée]lie|audrey|aur[ée]lie|marie|chantal|hortense|julie|denise|[ée]loise|virginie|google/i.test(v.name) ? 'f' : '';
+// Voix du téléphone : pour la route, une voix française de l'autre sexe s'il y en a une
+function phoneVoice(road) {
+  const own = voices.find(v => v.voiceURI === prefs.voice); if (!road || !twoVoices()) return own;
+  const mine = teller()?.sex || sexOf(own || voices.find(v => v.default)), want = mine === 'f' ? 'm' : 'f';
+  return mine && voices.find(v => /fr.FR/i.test(v.lang) && sexOf(v) === want) || own;
+}
 function quiet() { synth?.cancel(); clearInterval(playTimer); player.onended = player.onerror = null;
   if (!unlocking && !player.spoken) player.pause();     // phrase finie : on laisse sortir sa fin
 }
@@ -388,9 +401,10 @@ function sayNext() {
     if (speech.next) { speech.urgent = speech.next; speech.next = null; }
     sayNext();
   };
-  if (natural()) {
-    const speed = +prefs.rate, url = record(text, speed, true);
-    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 5).filter(t => typeof t === 'string').slice(0, 2).forEach(t => record(t, speed).catch(() => {}));
+  const who = natural(urgent)?.id;
+  if (who) {
+    const speed = +prefs.rate, url = record(text, speed, true, who);
+    if (!urgent) speech.queue.slice(speech.i + 1, speech.i + 5).filter(t => typeof t === 'string').slice(0, 2).forEach(t => record(t, speed, false, who).catch(() => {}));
     // Si le calcul traîne, la voix du téléphone prend le relais : une consigne ne doit pas arriver en retard
     let over = false;
     const relay = () => { if (over || token !== speech.token) return; over = true; clearTimeout(late); saySystem(text, urgent, token, go, mark); };
@@ -423,7 +437,7 @@ function saySystem(text, urgent, token, go, mark) {
     if (!synth) return;
     const u = speech.live = new SpeechSynthesisUtterance(s.t);   // référence gardée, sinon « end » peut se perdre
     u.lang = 'fr-FR'; u.rate = +prefs.rate;
-    const v = voices.find(v => v.voiceURI === prefs.voice);
+    const v = phoneVoice(urgent);
     if (v) u.voice = v;
     u.onend = step;
     u.onerror = e => {
@@ -836,7 +850,7 @@ function navigate() {
   const lane = !t && pos.speed > 8 && lanesAt(nav, pos.speed);
   if (lane && !lane.said && lane.to - nav.m > pos.speed * 8) { lane.said = true; const w = laneText(lane); if (w) guide(w, true); }
   checkTraffic();
-  if (!t && natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
+  const road = natural(true)?.id; if (!t && road) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate, false, road).catch(() => {}); }
 }
 function endNav() {
   nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]); flags.clearLayers(); jamLines.clearLayers(); drawAccess();
@@ -861,7 +875,7 @@ function onGPS({ coords: c }) {
     status('À l’écoute du paysage…');
     openSound();                                       // la demande d'autorisation a pu couper le son
     if (Date.now() - started > 4000) synth?.cancel();  // et laisser le premier mot en suspens
-    if (natural()) guide(nav ? go() : 'C’est parti, sans destination.');
+    if (natural(true)) guide(nav ? go() : 'C’est parti, sans destination.');
   }
   moved(p);
 }
@@ -923,10 +937,10 @@ function start(kind) {
   openSound(); nowPlaying('Aventuroad');
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
   const hi = nav || kind === 'demo' ? go() : 'C’est parti, sans destination.';
-  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : hi); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
+  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural(true) ? ' ' : hi); u.lang = 'fr-FR'; const v = phoneVoice(true); if (natural(true)) u.volume = 0; else if (v) u.voice = v; synth.speak(u); }
   $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
   panel(prefs.panel === 'petit'); facing = null; recenter();
-  setPaused(false); if (natural() && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée
+  setPaused(false); if (natural(true) && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée
   $('search').hidden = !!nav; $('results').hidden = true; layout();
   if (nav) { nav.m = 0; nav.joined = nav.warned = nav.arrived = false; if (nav.access) { nav.access.m = 0; nav.access.steps.forEach(x => { x.said = 0; }); } nav.steps.forEach(x => { x.said = 0; }); for (const j of [...nav.jams || [], ...nav.lanes || []]) j.said = false; nav.stops?.forEach(s => { s.told = false; }); }
   if (kind === 'gps') {
@@ -1190,19 +1204,30 @@ $('clear').onclick = () => { endNav(); $('search').hidden = false; if (mode === 
 
 // ---------- Carnet et réglages ----------
 // ---------- Voix naturelle ----------
-function siwisUI() {
-  const box = $('siwis'), b = $('getsiwis'), t = $('siwistext');
-  box.hidden = prefs.voice !== '' || siwis.state === 'ready' || (siwis.state === 'off' && installed() && !risky());
-  b.hidden = siwis.state === 'loading'; $('siwisbar').style.width = siwis.state === 'loading' ? siwis.progress + '%' : 0;
-  t.textContent = siwis.state === 'loading' ? (siwis.progress < 100 ? `Voix Siwis : ${siwis.progress} %. Gardez l’application ouverte.` : 'Voix Siwis : préparation…')
-    : siwis.state === 'failed' ? 'La voix Siwis n’a pas pu s’installer. La voix du téléphone la remplace.'
-    : 'Une voix plus naturelle. 45 Mo, en wifi si possible.';
-  b.textContent = siwis.state === 'failed' ? 'Réessayer' : 'Installer';
+// La voix qui manque : d'abord celle des récits, puis celle de la route
+function missingVoice() {
+  const v = teller(); if (!v) return null;
+  return [v, ...(twoVoices() ? [other(v)] : [])].find(x => (x.state === 'loading' && (x === v || !installed(x))) || x.state === 'failed' || (x.state === 'off' && (!installed(x) || risky(x)))) || null;
 }
-siwis.onchange = siwisUI;
-$('getsiwis').onclick = () => { navigator.storage?.persist?.().catch(() => {}); loadSiwis(); };
-siwisUI();
-if (installed() && prefs.voice === '' && !risky()) loadSiwis();
+function siwisUI() {
+  const v = missingVoice(), road = v && v !== teller(), b = $('getsiwis'), t = $('siwistext'), man = v?.sex === 'm' ? 'd’homme' : 'de femme';
+  $('siwis').hidden = !v; if (!v) return;
+  b.hidden = v.state === 'loading'; $('nosiwis').hidden = !road || b.hidden; $('siwis').classList.toggle('duo', !$('nosiwis').hidden); $('siwisbar').style.width = v.state === 'loading' ? v.progress + '%' : 0;
+  t.textContent = v.state === 'loading' ? (v.progress < 100 ? `Voix de ${v.name} : ${v.progress} %. Gardez l’application ouverte.` : `Voix de ${v.name} : préparation…`)
+    : v.state === 'failed' ? `La voix de ${v.name} n’a pas pu s’installer. ${road ? 'La route garde la voix des récits.' : 'Une autre voix la remplace.'}`
+    : road ? `Pour la route, une voix ${man} : ${v.name}. ${weight(v)} Mo, en wifi si possible.` : `Une voix ${man} plus naturelle : ${v.name}. ${weight(v)} Mo, en wifi si possible.`;
+  b.textContent = v.state === 'failed' ? 'Réessayer' : 'Installer';
+}
+// Voix déjà installées : chargées l'une après l'autre, pour ménager la mémoire
+function wakeVoices() {
+  siwisUI(); const v = teller(); if (!v || siwis.state === 'loading' || pierre.state === 'loading') return;
+  const x = [v, ...(twoVoices() ? [other(v)] : [])].find(x => x.state === 'off' && installed(x) && !risky(x));
+  if (x) loadVoice(x);
+}
+siwis.onchange = pierre.onchange = wakeVoices;
+$('getsiwis').onclick = () => { const v = missingVoice(); navigator.storage?.persist?.().catch(() => {}); if (v) loadVoice(v); };
+$('nosiwis').onclick = () => { prefs.roadvoice = $('roadvoice').value = 'meme'; save('prefs', prefs); siwisUI(); };
+wakeVoices();
 
 for (const m of document.querySelectorAll('#moves input')) {
   m.checked = m.value === prefs.move;
@@ -1556,13 +1581,13 @@ $('live').onsubmit = async e => {
 };
 $('liveout').onclick = () => { liveKey = ''; localStorage.removeItem('tomtom'); drawFlow(); liveUI('Clé retirée de ce téléphone.'); };
 liveUI();
-for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice', 'cross', 'ours', 'famquiz']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice', 'roadvoice', 'cross', 'ours', 'famquiz']) {
   if (k !== 'voice') $(k).value = prefs[k];
-  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
+  $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice' || k === 'roadvoice') wakeVoices(); if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 29; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 30; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };

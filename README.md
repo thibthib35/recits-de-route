@@ -13,8 +13,10 @@ Rues : OpenStreetMap via Overpass (ODbL), origine des noms via Wikidata.
 Services : textes de Wikipédia (CC BY-SA), carte OpenStreetMap, itinéraires du serveur de démonstration OSRM.
 Les serveurs publics OSM et OSRM conviennent à un usage personnel, pas à une diffusion large.
 
-## Voix Siwis (`voice/`)
+## Voix Siwis et Pierre (`voice/`)
 Synthèse vocale calculée sur le téléphone. Modèle Piper `fr_FR-siwis-medium` (corpus SIWIS, CC BY 4.0), poids réduits en 16 bits.
+Modèle Piper `fr_FR-upmc-medium`, voix `pierre` (corpus UPMC de MaryTTS, https://github.com/marytts/upmc-pierre-data, CC BY-SA 4.0), voix fixée et poids réduits en 16 bits ; `pierre.onnx` reste sous cette licence.
+Une voix raconte, l'autre donne les directions (réglage « La route »).
 Moteurs : onnxruntime-web (MIT), piper-phonemize avec eSpeak NG (GPL-3.0 ou ultérieure, https://github.com/espeak-ng/espeak-ng), données limitées au français et à l'anglais.
 
 ## Les histoires insolites

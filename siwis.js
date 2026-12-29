@@ -1,4 +1,4 @@
-// Pilote de la voix Siwis : téléchargement, file d'attente et préparation des textes à l'avance.
+// Pilote des voix naturelles Siwis et Pierre : téléchargement, file d'attente et préparation des textes à l'avance.
 import { pieces } from './voice/text.js';
 const RATE = 22050;
 const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -6,40 +6,56 @@ const set = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStor
 
 let worker = null, busy = null, seq = 0;
 const waiting = [], cache = new Map(), sounds = new Map();
-export const siwis = { state: 'off', progress: 0, onchange: () => {} };   // off | loading | ready | failed
-export const installed = () => get('siwis') === '1';
+// Deux voix naturelles : une pour les récits, l'autre pour la route. `mo` : poids du modèle seul
+const voice = (id, name, sex, mo) => ({ id, name, sex, mo, state: 'off', progress: 0, onchange: () => {} });   // off | loading | ready | failed
+export const siwis = voice('siwis', 'Siwis', 'f', 32), pierre = voice('pierre', 'Pierre', 'm', 39);
+const VOICES = [siwis, pierre];
+export const other = v => v === siwis ? pierre : siwis;
+export const installed = (v = siwis) => get(v.id) === '1';
+export const weight = v => v.mo + (installed(other(v)) ? 0 : 13);        // le moteur est commun
 // Si deux chargements de suite ont fait planter la page (mémoire), on ne recommence pas tout seul
-export const risky = () => +get('siwisTry') >= 2;
+export const risky = (v = siwis) => +get(v.id + 'Try') >= 2;
 
-export function loadSiwis() {
-  if (siwis.state === 'loading' || siwis.state === 'ready') return;
-  const change = s => { siwis.state = s; siwis.onchange(); };
-  set('siwisTry', +get('siwisTry') + 1); siwis.progress = 0;
-  const fail = () => { set('siwisTry', null); worker?.terminate(); worker = null; busy?.no(new Error('voix arrêtée')); busy = null; waiting.splice(0).forEach(j => j.no(new Error('voix arrêtée'))); cache.clear(); change('failed'); };
-  try { worker = new Worker(new URL('voice/worker.js', import.meta.url), { type: 'module' }); } catch { return fail(); }
-  worker.onerror = fail;
-  worker.onmessage = ({ data: d }) => {
-    if (d.progress != null) { siwis.progress = d.progress; return siwis.onchange(); }
-    if (d.ready) { set('siwis', '1'); set('siwisTry', null); return change('ready'); }
-    if (!busy) return d.error && fail();
-    const j = busy; busy = null;
-    if (d.error) j.no(new Error(d.error));
-    else j.ok(d.pcm);
-    pump();
+export function loadVoice(v = siwis) {
+  if (v.state === 'loading' || v.state === 'ready') return;
+  const change = (x, state) => { x.state = state; x.onchange(); };
+  const failed = x => { set(x.id + 'Try', null); change(x, 'failed'); };
+  // Tout s'arrête : les deux voix partagent le même moteur
+  const crash = () => {
+    const on = VOICES.filter(x => x.state === 'loading' || x.state === 'ready');
+    worker?.terminate(); worker = null; busy?.no(new Error('voix arrêtée')); busy = null; waiting.splice(0).forEach(j => j.no(new Error('voix arrêtée'))); cache.clear(); on.forEach(failed);
   };
-  worker.postMessage({ load: true }); change('loading');
+  set(v.id + 'Try', +get(v.id + 'Try') + 1); v.progress = 0; v.state = 'loading';
+  if (!worker) {
+    try { worker = new Worker(new URL('voice/worker.js', import.meta.url), { type: 'module' }); } catch { return crash(); }
+    worker.onerror = crash;
+    worker.onmessage = ({ data: d }) => {
+      const x = d.load && VOICES.find(x => x.id === d.load);
+      if (x) {
+        if (d.progress != null) { x.progress = d.progress; return x.onchange(); }
+        if (d.ready) { set(x.id, '1'); set(x.id + 'Try', null); change(x, 'ready'); return pump(); }
+        failed(x); if (VOICES.every(y => y.state === 'off' || y.state === 'failed')) { worker.terminate(); worker = null; }
+        return;
+      }
+      if (!busy) return;
+      const j = busy; busy = null;
+      if (d.error) j.no(new Error(d.error)); else j.ok(d.pcm);
+      pump();
+    };
+  }
+  worker.postMessage({ load: v.id }); change(v, 'loading');
 }
 function pump() {
-  if (busy || !waiting.length || siwis.state !== 'ready') return;
-  busy = waiting.shift(); worker.postMessage({ id: ++seq, text: busy.text, speed: busy.speed });
+  if (busy || !waiting.length || !worker) return;
+  busy = waiting.shift(); worker.postMessage({ id: ++seq, who: busy.who, text: busy.text, speed: busy.speed });
 }
 // Un paragraphe entier devient un seul fichier son : aucune fin de phrase ne dépend d'un changement de fichier.
 // Il est calculé phrase par phrase, pour qu'une consigne de route puisse passer devant.
-export function prepare(text, speed, now) {
-  const key = speed + '|' + text;
+export function prepare(text, speed, now, who = 'siwis') {
+  const key = who + speed + '|' + text;
   let e = cache.get(key);
   if (e) { cache.delete(key); cache.set(key, e); if (now) first(e.jobs); return e.url; }
-  const jobs = pieces(text).map(t => { const j = { text: t, speed }; j.pcm = new Promise((ok, no) => { j.ok = ok; j.no = no; }); j.pcm.catch(() => {}); return j; });
+  const jobs = pieces(text).map(t => { const j = { text: t, speed, who }; j.pcm = new Promise((ok, no) => { j.ok = ok; j.no = no; }); j.pcm.catch(() => {}); return j; });
   const url = Promise.all(jobs.map(j => j.pcm)).then(list => {
     const s = join(list, RATE), u = URL.createObjectURL(new Blob([wav(s.pcm, RATE)], { type: 'audio/wav' }));
     sounds.set(u, { ...s, gaps: pauses(s.pcm, RATE), end: speechEnd(s.pcm, RATE) }); return u;
