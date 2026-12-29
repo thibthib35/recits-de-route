@@ -123,6 +123,12 @@ h3{font-size:15px;font-weight:700;color:var(--soft);margin:20px 0 8px}
 #log a{color:inherit;font-weight:700;text-decoration:none}#log small{display:block;color:var(--soft);font-size:14px;line-height:1.3}
 #wipe{width:100%;color:var(--link)}
 
+/* Nouvelle adresse */
+#moved{display:flex;align-items:center;gap:12px;max-width:560px;margin:0 auto 16px;padding:10px 10px 10px 16px;background:var(--strong);color:#fff;border-radius:18px}#moved[hidden],[data-view=drive] #moved{display:none}
+#moved p{flex:1;font-size:15px;line-height:1.3;font-weight:600}#moved button{min-height:44px;background:#ffb27d;color:#3a0f2a}
+#move ol{padding-left:22px;margin:16px 0}#move li{margin-bottom:18px;line-height:1.45}#move .main{margin:10px 0 0}#move a{display:block;margin-top:8px;color:var(--link);font-weight:800;font-size:18px;padding:10px 0}
+#taken{width:100%;box-sizing:border-box;border:2px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--bg);color:var(--ink);font:inherit;font-size:16px;resize:none;margin-bottom:8px}#take button{width:100%}#takestate{margin-top:8px}
+
 /* Famille */
 #famjoin{display:grid;gap:14px}#famjoin p{margin:0;line-height:1.45}#famjoin label{display:grid;gap:6px;font-weight:700}
 #famjoin input:not([type=checkbox]){min-height:50px;border:2px solid var(--line);border-radius:14px;padding:0 14px;background:var(--bg);color:var(--ink);font:inherit;font-weight:500;min-width:0}

@@ -43,6 +43,7 @@
 
 <main id="sheet">
   <aside id="siwis" hidden><svg class="i" aria-hidden="true"><use href="#i-wave"/></svg><p id="siwistext" role="status"></p><button id="getsiwis">Installer</button><i id="siwisbar"></i></aside>
+  <aside id="moved" hidden><p>Aventuroad a une nouvelle adresse. Emportez votre carnet.</p><button id="openmove">Déménager</button></aside>
   <section id="welcome">
     <h1>Aventuroad</h1>
     <p class="motto">L’ode aux routes et à leurs histoires</p>
@@ -96,6 +97,12 @@
   </div>
   <button id="wipe">Tout effacer</button></dialog>
 <dialog id="fammap" aria-label="Carte de famille"><div id="fmap"></div><div id="fmtop"><div class="chips"></div><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div><div id="fmcard" hidden></div></dialog>
+<dialog id="move"><div class="top"><h2>Nouvelle adresse</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <ol><li><b>Copiez votre carnet.</b><button id="copylog" class="main">Copier mon carnet</button></li>
+  <li><b>Ouvrez la nouvelle adresse</b> dans Safari (iPhone) ou Chrome (Android), puis ajoutez-la à l’écran d’accueil.<a id="newhome" target="_blank" rel="noopener">aventuroad.github.io</a></li>
+  <li><b>Dans la nouvelle application</b>, allez dans Réglages, Reprendre un carnet, et collez.</li></ol>
+  <p class="fine">Réinstallez aussi la voix de Siwis. Supprimez l’ancienne application seulement quand votre carnet est arrivé.</p>
+</dialog>
 <dialog id="set"><div class="top"><h2>Réglages</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <h3>Les récits</h3><div class="group">
   <label><span>Histoires</span><select id="choice"><option value="rare">Seulement l’insolite</option><option value="tout">Tous les lieux</option></select></label>
@@ -111,6 +118,9 @@
   <label id="silencerow"><span>iPhone en silencieux</span><select id="silence"><option value="oui">Parler quand même</option><option value="non">Rester muet</option></select></label></div>
   <h3>L’écran</h3><div class="group">
   <label><span>Apparence</span><select id="theme"><option value="">Automatique</option><option value="light">Claire</option><option value="dark">Sombre</option></select></label></div>
+  <h3>Reprendre un carnet</h3>
+  <form id="take"><p class="fine">Vous avez copié votre carnet depuis l’ancienne adresse&nbsp;? Collez-le ici : lieux, tampons, J’aime et réglages reviennent.</p>
+  <textarea id="taken" rows="2" aria-label="Carnet copié" placeholder="Toucher longuement, puis Coller" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea><button>Reprendre ce carnet</button><p class="fine" id="takestate" role="status"></p></form>
   <h3>Vos données</h3>
   <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et au service d’itinéraires si vous choisissez une destination. Le carnet et les réglages restent sur ce téléphone.</p>
   <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>

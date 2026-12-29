@@ -6,6 +6,7 @@ import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
+import { HOME, pack as packMove, unpack, restore } from './move.js';
 import { DB, family, readCode, showCode, members, stories } from './family.js';
 
 const $ = id => document.getElementById(id);
@@ -988,6 +989,23 @@ if (fam.ready) {
   }
   if (fam.waiting) fam.sync().catch(() => {});
 }
+
+// ---------- Changement d'adresse ----------
+if (location.origin !== new URL(HOME).origin && /\.github\.io$/.test(location.hostname))       // seulement quand la nouvelle adresse répond
+  fetch(HOME + 'manifest.webmanifest', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(m => { if (m?.name === 'Aventuroad') $('moved').hidden = false; }).catch(() => {});
+$('newhome').href = HOME;
+$('openmove').onclick = () => $('move').showModal();
+$('copylog').onclick = async () => {
+  try { await navigator.clipboard.writeText(packMove(load)); $('copylog').textContent = 'Carnet copié'; } catch { $('copylog').textContent = 'Copie refusée, réessayez'; }
+};
+$('take').onsubmit = e => {
+  e.preventDefault();
+  const data = unpack($('taken').value);
+  if (!data) { $('takestate').textContent = 'Je ne reconnais pas ce texte. Recopiez votre carnet depuis l’ancienne application.'; return; }
+  const n = restore(data, load, save);
+  $('takestate').textContent = `Carnet repris : ${n} lieu${n > 1 ? 'x' : ''}.`;
+  setTimeout(() => location.reload(), 1500);
+};
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
