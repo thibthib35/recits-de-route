@@ -53,6 +53,8 @@
       <label><input type="radio" name="move" value="car"><svg class="i" aria-hidden="true"><use href="#i-car"/></svg>Voiture</label><label><input type="radio" name="move" value="bike"><svg class="i" aria-hidden="true"><use href="#i-bike"/></svg>Vélo</label><label><input type="radio" name="move" value="foot"><svg class="i" aria-hidden="true"><use href="#i-foot"/></svg>À pied</label></fieldset>
     <div id="plan" hidden><label id="detourrow">Détour pour les histoires<select id="detour"><option value="0">Aucun</option><option value="600">10 min de plus</option><option value="1200">20 min de plus</option><option value="2400">40 min de plus</option></select></label>
       <label id="avoidrow">Éviter<select id="avoid"><option value="">Rien</option><option value="toll">Les péages</option><option value="highway">Les autoroutes</option><option value="both">Péages et autoroutes</option></select></label>
+      <label id="accessrow" hidden>Rejoindre le départ<select id="access"><option value="walk">À pied</option><option value="car">En voiture</option></select></label>
+      <p id="accesstext" class="fine" role="status" hidden></p>
       <ol id="planstops"></ol><button type="button" id="shareloop" hidden>Partager cette balade avec la famille</button></div>
     <button id="go" class="main"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>Partir sans destination</span></button>
     <div class="links"><button id="openwalk"><svg class="i" aria-hidden="true"><use href="#i-foot"/></svg>Balades</button><button id="demo">Démo</button><button id="openlog2"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Carnet</button><button id="openset2"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>Réglages</button></div>

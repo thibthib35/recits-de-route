@@ -73,6 +73,7 @@ new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const dots = L.layerGroup().addTo(map);
 const flags = L.layerGroup().addTo(map);       // étapes prévues, numérotées
 const line = L.polyline([], { color: '#2458e6', weight: 7, opacity: .9 }).addTo(map);
+const toStart = L.polyline([], { color: '#c2188f', weight: 7, opacity: .95, dashArray: '1 12', interactive: false }).addTo(map);     // pour rejoindre une balade
 const jamLines = L.layerGroup().addTo(map);     // bouchons, par-dessus le tracé
 // Notre pastille : voiture, vélo ou marcheur, toujours droit ; la pointe autour montre la direction
 const meIcon = () => L.divIcon({ className: 'me', html: `<i class="dir" hidden></i><svg class="i"><use href="#i-${prefs.move}"/></svg>`, iconSize: [48, 48] });
@@ -566,6 +567,7 @@ async function newCommune() {
 // Étapes prévues d'une balade ou d'un détour : leur histoire est gardée pour le bon endroit
 const unplanned = list => { const s = nav?.stops?.filter(s => !s.told && s.at > nav.m); return s?.length ? list.filter(p => !s.some(x => x.place.id === p.id)) : list; };
 function stopNow() {
+  if (nav?.access) return false;
   const lead = Math.max(45, (pos.speed || 0) * 40), s = nav?.stops?.find(s => !s.told && nav.off < 120 && nav.m >= s.at - lead && nav.m < s.at + lead * 2 + 150);
   if (!s) return false;
   s.told = true; tellStop(s.place); return true;
@@ -579,7 +581,7 @@ async function tellStop(p) {
 }
 // Le cœur : faut-il raconter quelque chose maintenant ?
 async function think() {
-  if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav, pos.speed))) return;
+  if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav.access || nav, pos.speed))) return;
   const id = run;
   if (prefs.rues === 'oui' && !(pos.accuracy > 300)) refreshNet();
   if (stopNow()) return;
@@ -643,7 +645,44 @@ function banner(sign, big, text, small) {
   const [name, flip] = SIGNS[sign] || SIGNS['↑']; use($('sign'), 't-' + name, flip);
   for (const [id, t] of [['dist', big], ['turn', text], ['left', small]]) $(id).textContent = t;
 }
+// Aller jusqu'au départ d'une balade ou d'un sentier : tracé rose, guidé comme un trajet
+let accessAt = 0, accessId = 0;
+async function findAccess(from) {
+  const n = nav, id = ++accessId; if (!n?.loop) return; accessAt = Date.now(); liveFailed = avoidFailed = false;
+  const say = (t, found) => { $('accesstext').hidden = !t; $('accesstext').textContent = t; $('accesstext').classList.toggle('found', !!found); };
+  if (distance(from, n.path[0]) < 60) { n.access = null; drawAccess(); return; }
+  n.by ??= distance(from, n.path[0]) > (prefs.move === 'bike' ? 10000 : 3000) ? 'car' : 'walk';
+  $('access').value = n.by; $('access').options[0].textContent = prefs.move === 'bike' ? 'À vélo' : 'À pied'; $('accessrow').hidden = false;
+  if (!mode) say('Je cherche comment rejoindre le départ…');
+  try {
+    const a = prepare(await route([from, n.path[0]], n.by === 'car' ? 'car' : prefs.move)); if (nav !== n || id !== accessId) return;
+    const end = a.steps.at(-1); if (end?.type === 'arrive') end.text = 'vous arrivez au départ de la balade';
+    n.access = a; say(`En rose : ${km(a.total)}, ${hm(a.duration)} pour rejoindre le départ`, true); drawAccess(); astray = 0; if (!mode) fitLine();
+  } catch { if (nav === n && id === accessId && !mode) say('Chemin vers le départ introuvable. Vérifiez le réseau : je réessaierai en route.'); }
+}
+function drawAccess() {
+  toStart.setLatLngs(nav?.access?.path || []);
+  if (!nav?.access) $('accesstext').hidden = $('accessrow').hidden = true;
+}
+$('access').onchange = async () => { nav.by = $('access').value; nav.access = null; toStart.setLatLngs([]); findAccess(pos || await locate().catch(() => nav.path[0])); };
+function approach() {
+  const a = nav.access; progress(a, pos);
+  const left = a.total - a.m;
+  if ((left < 25 && a.off < 50) || distance(pos, nav.path[0]) < 35) {
+    nav.access = null; drawAccess(); astray = 0;
+    // En voiture, la route s'arrête parfois loin du sentier : la fin se fait à pied
+    if (nav.by === 'car') { nav.by = 'walk'; guide('Vous êtes près du départ. Garez-vous où c’est permis, puis continuez sans la voiture.'); if (distance(pos, nav.path[0]) > 60) findAccess(pos); }
+    else { nav.arrived = true; guide('Vous êtes au départ. Suivez maintenant le tracé bleu.'); }
+    return banner('⚑', '', 'Vous êtes au départ', dest.title);
+  }
+  astray = a.off > Math.max(45, pos.accuracy || 0) ? astray + 1 : 0;
+  if (astray >= 3) { if (Date.now() - accessAt > 15000) findAccess(pos); return banner('↺', '', 'Vous avez quitté le chemin rose', 'Je recalcule…'); }
+  const s = nextStep(a), small = `Départ dans ${km(left)}, ${hm(a.duration * left / a.total)}`;
+  if (s) banner(arrow(s), km(Math.max(0, s.at - a.m)), s.text[0].toUpperCase() + s.text.slice(1), small); else banner('↑', '', 'Suivez le tracé rose', small);
+  const t = announce(a, pos.speed); if (t) guide(t, nextStep(a)?.said === 1);
+}
 function navigate() {
+  if (nav.access && mode === 'gps') return approach();
   progress(nav, pos);
   const left = nav.total - nav.m;
   if (left < 25 && nav.off < 50) {
@@ -652,6 +691,7 @@ function navigate() {
   }
   if (nav.loop) {          // une balade ne se recalcule pas : on y revient
     const lost = nav.off > Math.max(60, pos.accuracy || 0);
+    if (lost && !nav.joined && !nav.arrived && mode === 'gps' && distance(pos, nav.path[0]) > 60 && Date.now() - accessAt > 20000) findAccess(pos);
     if (lost && !nav.joined) return banner('⚑', km(nav.off), 'Rejoignez le tracé', dest.title);
     astray = lost ? astray + 1 : 0; if (!lost) { nav.joined = true; nav.warned = false; }
     if (astray >= 3) {
@@ -677,7 +717,7 @@ function navigate() {
   if (!t && natural()) { const soon = upcoming(nav, pos.speed); if (soon) record(soon, +prefs.rate).catch(() => {}); }
 }
 function endNav() {
-  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]); flags.clearLayers(); jamLines.clearLayers();
+  nav = dest = null; demoDest = false; astray = 0; routing++; line.setLatLngs([]); flags.clearLayers(); jamLines.clearLayers(); drawAccess();
   $('trip').hidden = true; $('search').hidden = false; view();
 }
 
@@ -699,7 +739,7 @@ function onGPS({ coords: c }) {
     status('À l’écoute du paysage…');
     openSound();                                       // la demande d'autorisation a pu couper le son
     if (Date.now() - started > 4000) synth?.cancel();  // et laisser le premier mot en suspens
-    if (natural()) guide(nav ? 'C’est parti.' : 'C’est parti, sans destination.');
+    if (natural()) guide(nav ? go() : 'C’est parti, sans destination.');
   }
   moved(p);
 }
@@ -752,6 +792,7 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && document.visibilityState === 'visible') { openSound(); if (mode === 'gps' && Date.now() - fixAt > 10000) track(); } });
 
+const go = () => nav?.access ? 'C’est parti. Je vous guide d’abord jusqu’au départ de la balade.' : 'C’est parti.';
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
   mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true; owed = true; toldAt = Date.now();
@@ -759,11 +800,11 @@ function start(kind) {
   me.setIcon(meIcon());
   openSound(); nowPlaying('Aventuroad');
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
-  const hi = nav || kind === 'demo' ? 'C’est parti.' : 'C’est parti, sans destination.';
+  const hi = nav || kind === 'demo' ? go() : 'C’est parti, sans destination.';
   if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : hi); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
   $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
   setPaused(false); if (natural() && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée $('search').hidden = !!nav;
-  if (nav) { nav.m = 0; nav.joined = nav.warned = false; nav.steps.forEach(x => { x.said = 0; }); nav.jams?.forEach(j => { j.said = false; }); nav.stops?.forEach(s => { s.told = false; }); map.setZoom(16); }
+  if (nav) { nav.m = 0; nav.joined = nav.warned = nav.arrived = false; if (nav.access) { nav.access.m = 0; nav.access.steps.forEach(x => { x.said = 0; }); } nav.steps.forEach(x => { x.said = 0; }); nav.jams?.forEach(j => { j.said = false; }); nav.stops?.forEach(s => { s.told = false; }); map.setZoom(16); }
   if (kind === 'gps') {
     status('Je cherche votre position…');
     started = watchAt = Date.now(); fixAt = 0; sharp = true; vague = false; firstFix(started);
@@ -871,11 +912,12 @@ function fitLine() {
   requestAnimationFrame(() => {
     if (mode || !line.getLatLngs().length) return;
     map.invalidateSize({ pan: false }); const box = $('map').getBoundingClientRect(), top = Math.max(20, $('trip').getBoundingClientRect().bottom - box.top);
-    map.fitBounds(line.getBounds(), { paddingTopLeft: [28, Math.min(top + 22, box.height * .72)], paddingBottomRight: [28, 34] });
+    map.fitBounds(L.latLngBounds(line.getBounds()).extend(toStart.getLatLngs().length ? toStart.getBounds() : line.getBounds()), { paddingTopLeft: [28, Math.min(top + 22, box.height * .72)], paddingBottomRight: [28, 34] });
   });
 }
 function drawFlags() {
   flags.clearLayers();
+  if (nav?.loop) L.marker(nav.path[0], { icon: L.divIcon({ className: 'startflag', html: 'D', iconSize: [30, 30] }), title: 'Départ', alt: 'Départ', zIndexOffset: 300 }).addTo(flags);
   nav?.stops?.forEach((s, i) => L.marker(s.place, { icon: L.divIcon({ className: 'stopno', html: String(i + 1), iconSize: [30, 30] }), title: s.place.title, alt: s.place.title, zIndexOffset: 400 }).addTo(flags));
   if (!mode) drawPlan();
 }
@@ -965,6 +1007,7 @@ function takeWalk(n, stops, move, about) {
   line.setLatLngs(nav.path); $('results').hidden = $('search').hidden = true;
   banner('⚑', '', dest.title, `${km(nav.total)}, ${hm(nav.duration)}. Touchez Démarrer pour partir`); drawFlags();
   $('walk').close(); fitLine();
+  accessId++; (pos ? Promise.resolve(pos) : locate()).then(findAccess).catch(() => {});       // sans position, on s'en occupera au départ
 }
 $('shareloop').onclick = () => {
   const names = nav.stops.map(s => s.place.title), list = names.length > 1 ? names.slice(0, -1).join(', ') + ' et ' + names.at(-1) : names[0];
@@ -1371,7 +1414,7 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 24; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 25; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };

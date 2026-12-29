@@ -179,3 +179,7 @@ h3{font-size:15px;font-weight:700;color:var(--soft);margin:20px 0 8px}
 /* Circulation */
 #liveoff{display:grid;gap:10px}#liveoff[hidden]{display:none}#livekey{width:100%;box-sizing:border-box;min-height:50px;border:2px solid var(--line);border-radius:14px;padding:0 14px;background:var(--bg);color:var(--ink);font:inherit;font-size:16px}#livestate:empty{display:none}
 #live>button{margin-bottom:10px}
+
+/* Accès au départ d'une balade */
+#accesstext{display:flex;align-items:center;gap:10px;margin:0 4px}#accesstext[hidden]{display:none}#accesstext.found::before{content:"";flex:none;width:26px;border-top:5px dotted #c2188f}
+.startflag{display:grid;place-items:center;border-radius:50%;background:#c2188f;color:#fff;font-weight:800;font-size:15px;border:2px solid #fff;box-shadow:0 2px 6px #0006}
