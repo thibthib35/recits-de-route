@@ -54,7 +54,10 @@ let nav = null, dest = null, routing = 0, reroutedAt = 0, astray = 0, demoDest =
 let watchId = null, simTimer = null, lock = null;
 
 // home : accueil illustré ; plan : itinéraire prêt ; drive : en route
-const view = () => { document.body.dataset.view = mode ? 'drive' : dest ? 'plan' : 'home'; };
+const view = () => {
+  document.body.dataset.view = mode ? 'drive' : dest ? 'plan' : 'home';
+  $('go').querySelector('span').textContent = dest ? 'Démarrer' : 'Partir sans destination';
+};
 const use = (svg, name, flip) => { svg.firstElementChild.setAttribute('href', `#i-${name}`); svg.style.transform = flip ? 'scaleX(-1)' : ''; };
 const status = t => { $('status').textContent = t; };
 
@@ -117,6 +120,14 @@ getJSON('data/gems.json').then(d => {
   gems = d.places.map(([id, title, lat, lon, description, ...texts]) => ({ id, title, lat, lon, description, texts, short: d.short?.[id] || texts[0], long: d.long?.[id] || '', length: 0, thumb: '' }));
   people = d.people;
 }).catch(() => {});
+// Une histoire est due au départ et quand on touche « Autre lieu » : là, on ne reste jamais muet
+let owed = false, toldAt = 0;
+const WIDE = 40000;
+const again = () => {        // la pépite des environs entendue il y a le plus longtemps, jamais deux fois dans le même trajet
+  const at = new Map(log.map(e => [e.id, e.at]));
+  return gems.filter(g => heard.has(g.id) && !trip.some(t => t.id === g.id) && distance(pos, g) < WIDE)
+    .sort((a, b) => (at.get(a.id) || 0) - (at.get(b.id) || 0))[0];
+};
 const gemRadius = () => prefs.move === 'foot' && (pos.speed || 0) < 4 ? 3000 : 12000;
 // Articles déjà lus sans rien d'étonnant : on ne les relit pas
 const dull = new Set(load('dull', [])), found = new Map();
@@ -190,7 +201,19 @@ function play(url, end, next, fail) {
   const p = player; p.spoken = false; p.src = url;
   const finish = () => { if (p.spoken) return; p.spoken = true; clearInterval(playTimer); next(); };
   p.onended = finish; p.onerror = fail;
-  if (end) playTimer = setInterval(() => { if (p.currentTime >= end + LEAD + GAP) finish(); else if (speech.next && speech.now && p.currentTime >= speech.now.stop) guide(speech.next); }, 40);
+  // iPhone suspend le son sans prévenir (demande d'autorisation, appel, Siri) : on relance, puis on passe la main.
+  // Sans cela, l'application attendrait pour toujours la fin d'une phrase.
+  let last = -1, alive = Date.now(), tries = 0;
+  playTimer = setInterval(() => {
+    const t = p.currentTime;
+    if (p.ended || (end && t >= end + LEAD + GAP)) return finish();
+    if (speech.next && speech.now && t >= speech.now.stop) return guide(speech.next);
+    if (t !== last) { last = t; alive = Date.now(); return; }
+    if (Date.now() - alive < 2000) return;
+    alive = Date.now();
+    if (++tries > 2) { clearInterval(playTimer); p.onended = p.onerror = null; p.pause(); fail(); }
+    else p.play().catch(() => {});
+  }, 40);
   p.play().catch(fail);
 }
 // Les phrases qui se suivent sont réunies : le récit est lu d'un trait
@@ -324,7 +347,8 @@ async function tell(place, hello, gem) {
   if (!texts && told.length < 2) { status('Pas assez à raconter ici, je cherche plus loin.'); drawPlaces(); return; }
   const theme = kind(place);
   current = { place, all: [...told, ...rest], from: told.length, lazy: texts, key: 'p' + place.id, theme };
-  sinceQuiz++; trip.push({ title: place.title, clue: texts ? told[0] : told[1] });
+  owed = false; toldAt = Date.now();
+  sinceQuiz++; trip.push({ id: place.id, title: place.title, clue: texts ? told[0] : told[1] });
   const won = fresh ? [...collect(theme), ...(told.some(t => /légende/i.test(t)) ? collect('legend') : [])] : [];
   log = [{ id: place.id, title: place.title, description: place.description, at: Date.now() }, ...log.filter(e => e.id !== place.id)].slice(0, 500);
   save('log', log);
@@ -416,7 +440,7 @@ $('more').onclick = async () => {
 };
 $('next').onclick = () => {
   run++; busy = false; hush(); if (paused) setPaused(false);
-  quietUntil = 0; retryAt = 0; status('Je cherche un autre lieu…'); think();
+  quietUntil = 0; retryAt = 0; owed = true; status('Je cherche un autre lieu…'); think();
 };
 $('pause').onclick = () => { openSound(); setPaused(!paused); };
 
@@ -524,7 +548,8 @@ async function think() {
     if (id !== run || Date.now() < quietUntil || Date.now() < retryAt) return;
     if (prefs.quiz !== 'non' && sinceQuiz >= 4) return quizNow();
     if (rare()) {
-      const g = pickGem(gems, pos, pos.heading, gemRadius(), heard, taste);
+      const g = pickGem(gems, pos, pos.heading, gemRadius(), heard, taste)
+        || (owed || Date.now() - toldAt > 300000) && pickGem(gems, pos, pos.heading, WIDE, heard, taste);
       if (g) return await tell(places.find(p => p.id === g.id) || g, null, g);
     }
     for (const radius of new Set([searchRadius(pos.speed), 10000])) {
@@ -535,13 +560,17 @@ async function think() {
       if (p && rare()) {
         // Lit les articles un par un, sans insister auprès de Wikipédia ; se tait si rien n'étonne
         reads = reads.filter(t => Date.now() - t < 300000);
-        if (reads.length >= 12) break;
+        if (reads.length >= (owed ? 5 : 12)) break;
         reads.push(Date.now()); status('Je cherche quelque chose d’étonnant…');
         const parts = await findRemarkable(p); if (id !== run) return;
         if (parts) await tell(p, null, parts);
         return;
       }
       if (p) { await tell(p); return; }
+    }
+    if (owed && rare()) {
+      const g = again(); if (g) return await tell(g, null, g);
+      const p = pick(places, pos, pos.heading, 10000, heard, taste); if (p) return await tell(p);
     }
     status(rare() ? 'Rien d’exceptionnel par ici. Je guette la prochaine histoire.' : 'Rien de nouveau par ici. Je continue d’écouter.'); quietUntil = Date.now() + 15000;
   } catch (e) { if (id === run) offline(e); }
@@ -608,8 +637,13 @@ function onGPS({ coords: c }) {
   else if (anchor && distance(anchor, p) > far) p.heading = along([anchor, p], 1).heading;
   else if (anchor) p.heading = pos?.heading ?? null;
   if (!anchor || distance(anchor, p) > far) anchor = p;
-  const first = !pos; moved(p);
-  if (first && !talking() && !busy) status('À l’écoute du paysage…');
+  if (!pos) {
+    status('À l’écoute du paysage…');
+    openSound();                                       // la demande d'autorisation a pu couper le son
+    if (Date.now() - started > 4000) synth?.cancel();  // et laisser le premier mot en suspens
+    if (natural()) guide(nav ? 'C’est parti.' : 'C’est parti, sans destination.');
+  }
+  moved(p);
 }
 function gpsError(e) {
   if (mode !== 'gps') return;
@@ -623,6 +657,14 @@ function track() {
   watchAt = Date.now();
   watchId = navigator.geolocation.watchPosition(onGPS, gpsError, { enableHighAccuracy: sharp, maximumAge: 5000, timeout: 20000 });
   navigator.geolocation.getCurrentPosition(onGPS, gpsError, { enableHighAccuracy: false, maximumAge: pos ? 5000 : 300000, timeout: 15000 });
+}
+// Au départ, la même demande simple que pour un itinéraire, faite seule ; le suivi prend le relais ensuite
+async function firstFix(id) {
+  try {
+    if (!(fix && Date.now() - fix.at < 60000)) await locate();
+    if (started === id) onGPS(fix.g);
+  } catch (e) { if (started === id) gpsError(e || {}); }
+  if (started === id && mode === 'gps') track();
 }
 function checkGPS() {
   if (mode !== 'gps') return;
@@ -654,16 +696,17 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
-  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true;
+  mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true; owed = true; toldAt = Date.now();
   openSound();
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
-  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : 'C’est parti.'); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
+  const hi = nav || kind === 'demo' ? 'C’est parti.' : 'C’est parti, sans destination.';
+  if (synth) { synth.cancel(); const u = new SpeechSynthesisUtterance(natural() ? ' ' : hi); u.lang = 'fr-FR'; if (natural()) u.volume = 0; synth.speak(u); }
   $('notice').hidden = true; view(); $('welcome').hidden = true; $('player').hidden = false; $('story').hidden = true; $('more').disabled = true;
-  setPaused(false); if (natural()) guide('C’est parti.'); $('search').hidden = !!nav;
+  setPaused(false); if (natural() && kind === 'demo') guide(hi);       // sinon, une fois la position trouvée $('search').hidden = !!nav;
   if (nav) { nav.m = 0; nav.steps.forEach(x => { x.said = 0; }); map.setZoom(16); }
   if (kind === 'gps') {
     status('Je cherche votre position…');
-    started = Date.now(); fixAt = 0; sharp = true; vague = false; track();
+    started = watchAt = Date.now(); fixAt = 0; sharp = true; vague = false; firstFix(started);
     clearInterval(gpsTimer); gpsTimer = setInterval(checkGPS, 3000);
   } else {
     simulate(nav?.path || DEMO);
@@ -712,8 +755,9 @@ function showNote(t) {
 }
 $('dest').oninput = () => { $('results').hidden = true; };
 
+let fix = null;       // dernière position obtenue par une demande simple
 const locate = () => new Promise((ok, no) => navigator.geolocation
-  ? navigator.geolocation.getCurrentPosition(g => ok({ lat: g.coords.latitude, lon: g.coords.longitude }), no, { timeout: 15000, maximumAge: 60000 }) : no());
+  ? navigator.geolocation.getCurrentPosition(g => { fix = { g, at: Date.now() }; ok({ lat: g.coords.latitude, lon: g.coords.longitude }); }, no, { timeout: 15000, maximumAge: 60000 }) : no());
 
 async function drawRoute(fit) {
   const id = ++routing, target = dest; reroutedAt = Date.now();
