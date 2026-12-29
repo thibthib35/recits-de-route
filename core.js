@@ -144,6 +144,7 @@ export function buildStory(extract) {
 
 export function opening(place, pos, heading) {
   const d = distance(pos, place);
+  if (pos.accuracy > 500) return `Près d’ici : ${place.title}.`;
   const far = d < 150 ? 'Juste ici' : d < 950 ? `À ${Math.max(200, Math.round(d / 100) * 100)} mètres`
     : d < 1500 ? 'À un kilomètre environ' : `À ${Math.round(d / 1000)} kilomètres`;
   if (heading == null || d < 150) return `${far} : ${place.title}.`;
@@ -201,24 +202,50 @@ export function strike(s) {
   const v = [...STRIKING, ...DRY].reduce((n, [re, x]) => n + (re.test(s) ? x : 0), 0);
   return v - Math.max(0, (s.match(/\d+/g) || []).length - 2) * 1.5;   // les phrases bourrées de dates lassent
 }
-// Le passage le plus frappant d'un article, avec la phrase d'avant si elle est nécessaire ; null si rien ne sort du lot
-export function remarkable(extract, bar = 6) {
-  let best = null, top = 0;
-  for (const s of sections(extract)) {
-    if (SKIP.test(s.path) && !ORDER[0].test(s.path)) continue;
-    for (const line of s.text.split('\n')) {
-      const list = sentences(forVoice(line));
+// Les passages les plus frappants d'un article, chacun complet : la phrase d'avant si elle est nécessaire,
+// et celles d'après tant qu'elles en dépendent (« Il… », « Ce… »), dans la limite de `max` caractères.
+export function passages(extract, { bar = 6, n = 1, max = 0 } = {}) {
+  const all = [];
+  sections(extract).forEach((s, a) => {
+    if (SKIP.test(s.path) && !ORDER[0].test(s.path)) return;
+    s.text.split('\n').forEach((line, b) => {
+      const list = sentences(forVoice(line)), ok = t => t && t.length <= 300 && /[.!?…»"]$/.test(t);
+      let best = null;
       list.forEach((t, i) => {
-        if (t.length < 40 || t.length > 300 || !/[.!?…»"]$/.test(t)) return;
-        const v = strike(t); if (v < bar || v <= top) return;
+        if (t.length < 40 || !ok(t)) return;
+        const v = strike(t); if (v < bar || v <= (best?.v ?? -Infinity)) return;
         const parts = [t];
         if (WEAK.test(t)) { const p = list[i - 1]; if (!p || WEAK.test(p) || p.length + t.length > 420 || strike(p) < -5) return; parts.unshift(p); }
-        top = v; best = parts;
+        let size = parts.join(' ').length;
+        for (let k = i + 1; ok(list[k]) && WEAK.test(list[k]) && strike(list[k]) > -5 && (size += list[k].length + 1) <= max; k++) parts.push(list[k]);
+        best = { v, at: a * 1e4 + b, parts };
       });
-    }
-  }
-  return best;
+      if (best) all.push(best);
+    });
+  });
+  return all.sort((x, y) => y.v - x.v || x.at - y.at).slice(0, n).sort((x, y) => x.at - y.at).map(x => x.parts);
 }
+export const remarkable = (extract, bar = 6) => passages(extract, { bar })[0] || null;
+
+// ---------- Longueur des récits : une histoire entière à chaque fois, jamais un texte interrompu ----------
+export const LENGTHS = { courte: { n: 1, max: 0 }, moyenne: { n: 1, max: 550 }, longue: { n: 3, max: 700 } };
+export const lengthOf = v => LENGTHS[v] ? v : +v >= 16 ? 'longue' : 'moyenne';   // anciens réglages : nombre de phrases
+// Mode « Tous les lieux » : { told, rest }
+export function compose(extract, len) {
+  const all = buildStory(extract), size = LENGTHS[len];
+  if (all.length < 2) return { told: all, rest: [] };
+  const found = passages(extract, { bar: 4, ...size }).flat();
+  let told = len === 'courte' ? brief(all).slice(0, 2) : [...new Set([...all.slice(0, 2), ...found])];
+  if (len !== 'courte' && !found.length) told = all.slice(0, len === 'longue' ? 8 : 4);
+  return { told, rest: all.filter(t => !told.includes(t)) };
+}
+// Rassemble les phrases en paragraphes : chaque paragraphe est lu d'un trait
+export function paragraphs(list, max = 450) {
+  const out = [];
+  for (const t of list) if (out.length && out.at(-1).length + t.length < max) out[out.length - 1] += ' ' + t; else out.push(t);
+  return out;
+}
+
 // Pépite la plus proche devant nous : [id, titre, lat, lon, description, phrases…]
 export function pickGem(gems, pos, heading, radius, heard, taste = {}) {
   let best = null, top = -Infinity;
