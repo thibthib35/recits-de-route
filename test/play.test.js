@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BANK, recall, nextQuestion, shuffle } from '../quiz.js';
 import { add, BADGES, goal } from '../collection.js';
 import { vote, pick } from '../core.js';
-import { streetQuestion } from '../streets.js';
+import { common, riddle } from '../streets.js';
 test('questions bien formées', () => {
   for (const b of BANK) { assert.equal(new Set(b.choices).size, 3); assert.ok(b.q.endsWith('?') && b.why); }
   assert.equal(nextQuestion(BANK.map(b => b.id)), null);
@@ -24,4 +24,4 @@ test('goûts : votes annulables, influence sur le choix', () => {
   const go = taste => pick(l, { lat: 47, lon: 1 }, 0, 5000, new Set(), taste).id;
   assert.equal(go({ church: 3 }), 1); assert.equal(go({ church: -3 }), 2);
 });
-test('devinette de rue', () => { const q = streetQuestion('Rue du Four'); assert.equal(q.choices[0], 'cuire son pain'); assert.match(q.why, /four/); assert.equal(streetQuestion('Rue Truc'), null); });
+test('devinette de rue', () => { const of = n => riddle(n, common(n)), q = of('Rue du Four'); assert.equal(q.choices[0], 'cuire son pain'); assert.match(q.why, /four/); assert.equal(of('Rue Truc'), null); });

@@ -3,14 +3,40 @@ import assert from 'node:assert/strict';
 import * as s from '../streets.js';
 import { readFileSync } from 'node:fs';
 import { anecdote, brief, buildStory } from '../core.js';
-import { figure, fullName, COUNT } from '../noms.js';
+import { figure, bearer, COUNT } from '../noms.js';
+const say = n => (figure(n) || s.common(n))?.all[0] || null, quiz = n => s.riddle(n, figure(n) || s.common(n));
 test('noms connus', () => {
-  assert.match(s.knownName('Rue du Four'), /pain/);
-  assert.match(s.knownName('Place de l’Église'), /facteurs/);
-  assert.match(s.knownName('Avenue du 8-Mai-1945'), /capitule/);
-  assert.equal(s.knownName('Rue Denis Papin'), null);
-  assert.equal(s.knownName('Rue Fournier'), null);
+  assert.match(say('Rue du Four'), /pain/);
+  assert.match(say('Place de l’Église'), /facteurs/);
+  assert.match(say('Avenue du 8-Mai-1945'), /capitule/);
+  assert.equal(say('Rue Fournier'), null);
   assert.match(s.knownKind('Impasse Truc'), /Voltaire/);
+});
+// Une explication fausse est pire que pas d'explication : ces noms ont tous été mal compris un jour
+test('jamais un nom pris pour un autre', () => {
+  for (const n of ['Rue Jean Moulin', 'Rue Jean-Moulin', 'Rue Jean MOULIN', 'RUE JEAN MOULIN', 'Place Jean Moulin']) {
+    assert.match(say(n), /Résistance/, n); assert.equal(quiz(n), null, n); assert.equal(s.common(n), null, n);
+  }
+  for (const n of ['Rue du Docteur Leclerc', 'Rue Leclerc', 'Rue du Docteur Rousseau', 'Rue Rousseau', 'Rue du Docteur Charcot', 'Rue Rose Valland', 'Rue Augustin Thierry', 'Rue du Château d’Eau', 'Rue du Four à Chaux',
+    'Rue du Pasteur Martin Luther King', 'Rue du Pasteur William Jones', 'Rue Saint-Just', 'Rue Henri Champ', 'Rue Jean de La Fontaine', 'Rue de la Croix-Rouge', 'Rue de la Croix du Sud',
+    'Rue Hélène Boucher', 'Rue François Boucher', 'Rue Henri Poissonnier', 'Rue Geneviève de Gaulle-Anthonioz', 'Rue de Terre-Neuve', 'Rue de la Maison Neuve', 'Route des Matelots', 'Route du Bois',
+    'Route Nationale 25', 'Rue du Moulin à Tan', 'Rue du Marché aux Bestiaux', 'Rue Moulin', 'Rue Pierre Moulin', 'Rue du Capitaine Moulin', 'Rue Dupuits', 'Rue Lefour', 'Rue du Docteur Pasteur', 'Rue du Colonel Foch',
+    'Rue Marcel Paul', 'Rue Paul Lafargue', 'Rue Louise de Bettignies', 'Rue de Marseille', 'Rue Lavoisier', 'Rue Olivier Messiaen', 'Rue Sainte-Claire Deville', 'Rue Lucien Rose', 'Rue Lilas Truc', 'Route de Verdun', 'Rue de Paris', 'Rue Courbet', 'Rue de l’Amiral Courbet'])
+    { const f = say(n); assert.equal(f, null, `${n} → ${f}`); assert.equal(quiz(n), null, n); }
+});
+test('la question du quiz parle toujours de la même chose que l’explication', () => {
+  for (const n of ['Rue des Moulins', 'Rue du Vieux Moulin']) { assert.match(quiz(n).q, /meuniers/); assert.equal(quiz(n).why, say(n)); }
+  assert.equal(quiz('Rue Victor Hugo').why, say('Rue Victor Hugo')); assert.equal(quiz('Rue des Lilas'), null);
+});
+test('un article trouvé par le nom seul doit être corroboré', () => {
+  const bio = (lead, n = 10000) => lead + ' ' + 'Il voyage. '.repeat(n / 10), roux = 'Émile Roux, né en 1853 et mort en 1933, est un médecin français.';
+  const ok = (street, title, text) => s.trusted(street, s.person(street), title, text);
+  assert.ok(ok('Rue du Docteur Émile Roux', 'Émile Roux', bio(roux)));
+  assert.ok(!ok('Rue du Général Émile Roux', 'Émile Roux', bio(roux)));                    // le métier ne colle pas
+  assert.ok(!ok('Rue Émile Roux', 'Émile Roux (chanteur)', bio(roux)));                    // il en existe d'autres
+  assert.ok(!ok('Rue Émile Roux', 'Pierre Roux', bio(roux)));                              // redirection vers quelqu'un d'autre
+  assert.ok(!ok('Rue Émile Roux', 'Émile Roux', bio('Émile Roux, né en 1990, est un footballeur.')));   // vivant
+  assert.ok(!ok('Rue Émile Roux', 'Émile Roux', bio(roux, 500)));                          // trop peu connu pour être sûr
 });
 test('personnes', () => {
   assert.equal(s.person('Rue Denis Papin'), 'Denis Papin');
@@ -35,23 +61,24 @@ test('reconnaît une personne malgré les accents', () => {
 });
 test('plaques : la personne derrière le nom, sans réseau', () => {
   const id = n => figure(n)?.id;
-  for (const n of ['Rue du Maréchal Leclerc', 'Avenue du Général-Leclerc', 'Rue Leclerc']) assert.match(id(n), /Leclerc/);
+  for (const n of ['Rue du Maréchal Leclerc', 'Avenue du Général-Leclerc']) assert.match(id(n), /Leclerc/);
   assert.equal(id('Rue Jacques Cœur'), 'Jacques Cœur'); assert.equal(id('Boulevard Chateaubriand'), 'François-René de Chateaubriand'); assert.equal(id('Rue de Lesseps'), 'Ferdinand de Lesseps');
   for (const n of ['Rue de la Corneille', 'Rue des Lilas', 'D 751', 'Rue du Moulin', 'Leclerc']) assert.equal(id(n), undefined, n);
-  assert.ok(fullName('Rue Clemenceau').includes('georges clemenceau')); assert.ok(COUNT > 110);
+  assert.equal(id('Rue Clemenceau'), 'Georges Clemenceau'); assert.ok(COUNT > 280);
+  assert.deepEqual(bearer('Rue du Docteur Leclerc'), ['docteur leclerc']);
 });
 test('plaques : phrases prêtes à être dites', () => {
-  const src = readFileSync(new URL('../noms.js', import.meta.url), 'utf8'), people = JSON.parse(readFileSync(new URL('../data/gems.json', import.meta.url))).people, seen = new Set();
-  for (const [, names, title, text] of src.matchAll(/^  \['([^']+)', '([^']+)', '([^']+)'\],$/gm)) {
+  const src = readFileSync(new URL('../noms.js', import.meta.url), 'utf8'), seen = new Set();
+  for (const [, names, title, text] of src.matchAll(/^  \['([^']+)', '([^']+)', '([^']+)'(?:, .*)?\],$/gm)) {
     assert.ok(text.length < 175 && /[.!]$/.test(text), text); assert.ok(!/wikip/i.test(text)); assert.ok(title);
     for (const n of names.split('|')) { assert.match(n, /^[a-z ]+$/); assert.ok(!seen.has(n), n); seen.add(n); }
   }
   assert.ok(seen.size > 200);
-  for (const n of ['Clemenceau', 'Mozart', 'Lamartine', 'du Guesclin', 'Mendès France']) assert.ok(fullName('Rue ' + n).some(k => people[k]), n);
-  assert.ok(!/wikip/i.test(JSON.stringify(people)));
+  assert.equal([...src.matchAll(/^  \['/gm)].length, COUNT);
+  for (const n of ['Clemenceau', 'Mozart', 'Lamartine', 'du Guesclin', 'Mendès France']) assert.ok(figure('Rue ' + n), n);
 });
 test('noms ordinaires et rue donnée par Photon', () => {
-  for (const [n, re] of [['Rue des Lilas', /fleur/], ['Rue Saint-Jacques', /saint/], ['Route de Rennes', /mène/], ['Rue de Paris', /mène/], ['Rue du 19 Mars 1962', /Algérie/]]) assert.match(s.knownName(n) || s.knownKind(n), re);
+  for (const [n, re] of [['Rue des Lilas', /fleur/], ['Rue Saint-Jacques', /saint/], ['Route de Rennes', /mène/], ['Rue du 19 Mars 1962', /Algérie/]]) assert.match(say(n), re);
   const at = { lat: 48.6, lon: -1.97, heading: 90 }, d = { features: [{ properties: { name: 'Rue du Four', city: 'Saint-Malo' } }] }, net = s.readSign(d, at);
   assert.equal(net.commune.name, 'Saint-Malo'); assert.equal(s.streetsNear({ lat: 48.6, lon: -1.9693 }, net.streets)[0].name, 'Rue du Four'); assert.equal(s.streetsNear({ lat: 48.601, lon: -1.97 }, net.streets).length, 0);
   assert.deepEqual(s.readSign({ features: [] }, at), { streets: [], commune: null });

@@ -1,8 +1,8 @@
 import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote, remarkable, passages, compose, paragraphs, LENGTHS, lengthOf, pickGem, nameKey } from './core.js';
 import { BADGES, add, level, goal } from './collection.js';
 import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
-import { streetsNear, knownName, knownKind, streetQuestion, person, isPerson, overpassQuery, readOverpass, readSign } from './streets.js';
-import { figure, fullName } from './noms.js';
+import { streetsNear, common, knownKind, riddle, person, trusted, overpassQuery, readOverpass, readSign } from './streets.js';
+import { figure } from './noms.js';
 import { PACE, loops, lighten, walkable, detours, sample, project, trail, trailsQuery, trailQuery, readTrails, readTrail, valhalla } from './routes.js';
 import { cleanKey, validKey, liveURL, reassess, readLive, placeJams, warn, keepSaid, minutes, place as onRoute, limitAt, lanesAt, laneText } from './traffic.js';
 import { roadAhead, prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
@@ -232,11 +232,10 @@ async function article(id) {
 }
 
 // ---------- Pépites « Le saviez-vous ? » ----------
-let gems = [], people = {};
+let gems = [];
 const rare = () => prefs.choice === 'rare';
 getJSON('data/gems.json').then(d => {
   gems = d.places.map(([id, title, lat, lon, description, ...texts]) => ({ id, title, lat, lon, description, texts, short: d.short?.[id] || texts[0], long: d.long?.[id] || '', length: 0, thumb: '' }));
-  people = d.people;
 }).catch(() => {});
 // Une histoire est due au départ et quand on touche « Autre lieu » : là, on ne reste jamais muet
 let owed = false, toldAt = 0;
@@ -618,9 +617,8 @@ async function page(title) {
 async function streetStory(s) {
   // D'abord ce qui est déjà dans l'application
   const star = figure(s.name); if (star) return star;
-  const who = person(s.name), key = [who && nameKey(who), ...fullName(s.name).filter(n => n.includes(' '))].find(k => k && people[k]);
-  if (key) return { id: people[key][0], all: people[key].slice(1) };
-  const known = knownName(s.name); if (known) return { all: [known] };
+  const who = person(s.name);
+  const word = common(s.name); if (word) return word;
   try { const it = await readStreet(s, who); if (it) return it; }
   catch { missed.add(s.name + commune); }
   const kind = knownKind(s.name); return kind && { all: [kind] };
@@ -629,8 +627,8 @@ async function readStreet(s, who) {
   if (rare()) {
     if (!who || Date.now() - readAt < 6000) return null;
     readAt = Date.now();
-    const p = await page(who), parts = p && isPerson(p.extract) && remarkable(p.extract);
-    return parts ? { id: p.pageid, all: parts } : null;
+    const p = await page(who), parts = p && trusted(s.name, who, p.title, p.extract) && remarkable(p.extract);
+    return parts ? { id: p.pageid, all: [`Sans doute en hommage à ${p.title}.`, ...parts] } : null;
   }
   if (s.wikidata || s.origin) {
     let title = '', desc = s.origin;
@@ -645,7 +643,7 @@ async function readStreet(s, who) {
     if (desc) return { all: [`Ce nom évoque ${desc}.`] };
   }
   const p = who && await page(who);
-  if (p && isPerson(p.extract)) {
+  if (p && trusted(s.name, who, p.title, p.extract)) {
     const all = brief(buildStory(p.extract));
     if (all.length) return { id: p.pageid, all: [`Sans doute en hommage à ${p.title}.`, ...all], sure: false };
   }
@@ -660,8 +658,8 @@ async function street() {
   const id = run, found = await streetStory(s);
   if (id !== run) return true;
   toldStreets.add(s.name + commune);
-  const riddle = prefs.quiz !== 'non' && sinceQuiz >= 2 && streetQuestion(s.name);
-  if (riddle && !toldPhrases.has(riddle.why)) { remember(riddle.why); collect('sign'); ask(riddle, s.name); return true; }
+  const ask1 = prefs.quiz !== 'non' && sinceQuiz >= 2 && riddle(s.name, found);
+  if (ask1 && !toldPhrases.has(ask1.why)) { remember(ask1.why); collect('sign'); ask(ask1, s.name); return true; }
   if (!found || toldPhrases.has(found.all[0])) return false;   // la même blague ne sert qu'une fois
   remember(found.all[0]);
   const n = rare() ? found.all.length : found.id ? (found.sure === false ? 3 : 2) : found.all.length;
@@ -674,13 +672,13 @@ async function street() {
 }
 async function newCommune() {
   const c = net?.commune; if (!c || c.name === commune) return false;
-  const g = gems.find(g => g.title === c.wiki && !heard.has(g.id));
+  const g = gems.find(g => g.title === c.wiki && !heard.has(g.id) && distance(pos, g) < 20000);     // deux communes peuvent porter le même nom
   if (g || rare()) { commune = c.name; if (g) await tell(g, `Vous êtes à ${c.name}.`, g); return !!g; }
   const id = run, d = await wiki({ ...PROPS, titles: c.wiki, redirects: 1 }).catch(() => null);
   if (id !== run) return true;
   commune = c.name;
   const p = (d?.query?.pages || []).map(toPlace).find(Boolean);
-  if (!p || heard.has(p.id)) return false;
+  if (!p || heard.has(p.id) || distance(pos, p) > 20000) return false;
   await tell(p, `Vous êtes à ${c.name}.`); return true;
 }
 
@@ -1564,7 +1562,7 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 28; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 29; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };
