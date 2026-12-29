@@ -1,5 +1,5 @@
 // Guidage : progression sur l'itinéraire et consignes en français (sans navigateur).
-import { distance, offPath } from './core.js';
+import { distance, bearing, offPath } from './core.js';
 
 const SIDE = { left: 'à gauche', right: 'à droite', 'slight left': 'légèrement à gauche', 'slight right': 'légèrement à droite', 'sharp left': 'franchement à gauche', 'sharp right': 'franchement à droite' };
 const side = m => /left/.test(m) ? 'à gauche' : /right/.test(m) ? 'à droite' : '';
@@ -89,3 +89,13 @@ export function announce(nav, speed) {
 }
 // Pas de nouveau récit juste avant une manœuvre
 export function calm(nav, speed) { const s = nextStep(nav); return !s || s.at - nav.m > Math.max(40, speed * 9); }
+// Direction de la route juste devant soi, plus stable que le cap du GPS
+export function roadAhead(nav, speed = 0) {
+  const at = m => {
+    let i = nav.cum.findIndex(c => c >= m); if (i < 0) i = nav.cum.length - 1; if (!i) return nav.path[0];
+    const a = nav.path[i - 1], b = nav.path[i], l = nav.cum[i] - nav.cum[i - 1], k = l ? (m - nav.cum[i - 1]) / l : 0;
+    return { lat: a.lat + (b.lat - a.lat) * k, lon: a.lon + (b.lon - a.lon) * k };
+  };
+  const from = Math.max(0, Math.min(nav.m, nav.total - 5)), a = at(from), b = at(Math.min(nav.total, from + 15 + speed * 1.2));
+  return distance(a, b) > 1 ? bearing(a, b) : null;
+}

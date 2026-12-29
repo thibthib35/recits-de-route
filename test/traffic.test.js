@@ -32,3 +32,23 @@ test('meilleure route : demandée depuis la position, jamais en sautant une éta
   const q = T.reassess(n, 'k', ''), u = new URL(q.url); assert.equal(u.searchParams.get('alternativeType'), 'betterRoute'); assert.match(u.pathname, /\/48\.0504\d\d,-2\.000000:48\.100000,-2\.000000\/json/); assert.equal(JSON.parse(q.body).encodedPolylinePrecision, 5);
   n.stops = [{ via: true, at: n.total - 10 }]; assert.equal(new URL(T.reassess(n, 'k', '').url).searchParams.has('alternativeType'), false);
 });
+
+test('limitations et files : placées, dites simplement', () => {
+  const lane = (follow, d = 'STRAIGHT') => follow ? { directions: [follow], follow } : { directions: [d] };
+  const sec = [{ sectionType: 'SPEED_LIMIT', startPointIndex: 0, endPointIndex: 50, maxSpeedLimitInKmh: 110 }, { sectionType: 'SPEED_LIMIT', startPointIndex: 50, endPointIndex: 100, maxSpeedLimitInKmh: 80 },
+    { sectionType: 'LANES', startPointIndex: 40, endPointIndex: 42, lanes: [lane(), lane(), lane('SLIGHT_RIGHT')] }, { sectionType: 'LANES', startPointIndex: 60, endPointIndex: 61, lanes: [lane('STRAIGHT'), lane('STRAIGHT')] }];
+  const [r] = T.readLive(answer([], sec)), n = N.prepare(r); n.limits = T.place(r.limits, n); n.lanes = T.place(r.lanes, n);
+  assert.equal(T.limitAt(n), 110); n.m = n.total * .7; assert.equal(T.limitAt(n), 80); assert.equal(n.lanes.length, 1, 'inutile si toutes les files conviennent');
+  n.m = 0; assert.equal(T.lanesAt(n, 30), undefined); n.m = 4000; assert.ok(T.lanesAt(n, 30)); assert.equal(T.laneText(n.lanes[0]), 'Prenez la file de droite.');
+  const say = s => T.laneText({ lanes: [...s].map(c => ({ go: c === 'x' ? 'STRAIGHT' : '' })) });
+  assert.equal(say('xx-'), 'Prenez l’une des deux files de gauche.'); assert.equal(say('-x-'), 'Prenez la file du milieu.'); assert.equal(say('x-x'), null);
+});
+test('route sinueuse', () => {
+  const q = (s, o) => new URL(T.liveURL([{ lat: 1, lon: 1 }], 'k', '', s, o)).searchParams;
+  assert.equal(q('').get('routeType'), null); assert.equal(q('virages').get('routeType'), 'thrilling'); assert.equal(q('sinueuse').get('windingness'), 'high');
+  assert.deepEqual(q('').getAll('sectionType'), ['traffic', 'speedLimit', 'lanes']); assert.deepEqual(q('', { plain: true }).getAll('sectionType'), ['traffic']); assert.equal(q('', { plain: true }).has('plain'), false);
+});
+test('direction de la route devant soi', () => {
+  const r = { geometry: { coordinates: [[-2, 48], [-2, 48.01], [-1.98, 48.01]] }, distance: 0, duration: 1, legs: [{ steps: [] }] }, n = N.prepare(r);
+  n.m = 100; assert.ok(Math.abs(N.roadAhead(n)) < 1 || Math.abs(N.roadAhead(n) - 360) < 1); n.m = n.cum[1] + 5; assert.ok(Math.abs(N.roadAhead(n) - 90) < 1); n.m = n.total; assert.ok(Math.abs(N.roadAhead(n) - 90) < 2);
+});

@@ -5,8 +5,11 @@ const at = p => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
 export const cleanKey = s => String(s || '').trim().replace(/^["'«\s]+|["'»\s]+$/g, '');
 export const validKey = s => /^[\w-]{16,128}$/.test(s);
 
-function url(points, key, avoid, more = {}) {
+// `style` : '' la plus rapide, 'virages' ou 'sinueuse' ; `plain` : demande réduite, si TomTom refuse les options
+function url(points, key, avoid, style = '', { plain, ...more } = {}) {
   const q = new URLSearchParams({ key, traffic: 'true', travelMode: 'car', instructionsType: 'coded', language: 'fr-FR', sectionType: 'traffic', ...more });
+  if (!plain) for (const s of ['speedLimit', 'lanes']) q.append('sectionType', s);
+  if (style) { q.set('routeType', 'thrilling'); q.set('windingness', style === 'sinueuse' ? 'high' : 'normal'); q.set('hilliness', 'normal'); }
   if (avoid === 'toll' || avoid === 'both') q.append('avoid', 'tollRoads');
   if (avoid === 'highway' || avoid === 'both') q.append('avoid', 'motorways');
   return `${API}${points.map(at).join(':')}/json?${q}`;
@@ -21,13 +24,13 @@ export function encode(path) {
   return out;
 }
 // « Mon trajet est-il toujours le bon ? » : état du trajet restant et, si elle existe, une route nettement meilleure
-export function reassess(nav, key, avoid) {
+export function reassess(nav, key, avoid, plain) {
   const i = Math.max(1, nav.cum.findIndex(c => c > nav.m)), a = nav.path[i - 1], b = nav.path[i], l = nav.cum[i] - nav.cum[i - 1];
   const k = l ? Math.max(0, Math.min(1, (nav.m - nav.cum[i - 1]) / l)) : 0;
   const rest = [{ lat: a.lat + (b.lat - a.lat) * k, lon: a.lon + (b.lon - a.lon) * k }, ...nav.path.slice(i)];
   // Des étapes sont prévues : on met le temps à jour, sans proposer une route qui les sauterait
-  const free = !nav.stops?.some(s => s.via && !s.told && s.at > nav.m);
-  return { url: url([rest[0], rest.at(-1)], key, avoid, free ? { maxAlternatives: '1', alternativeType: 'betterRoute', minDeviationTime: '60' } : {}),
+  const free = !nav.scenic && !nav.stops?.some(s => s.via && !s.told && s.at > nav.m);
+  return { url: url([rest[0], rest.at(-1)], key, avoid, '', free ? { maxAlternatives: '1', alternativeType: 'betterRoute', minDeviationTime: '60', plain } : { plain: true }),
     body: JSON.stringify({ encodedPolyline: encode(rest), encodedPolylinePrecision: 5 }) };
 }
 
@@ -56,6 +59,8 @@ function read(r) {
   return {
     geometry: { coordinates: r.legs.flatMap(l => l.points.map(p => [p.longitude, p.latitude])) }, distance: end, duration: r.summary.travelTimeInSeconds, live: true, delay: r.summary.trafficDelayInSeconds || 0,
     legs: [{ distance: end, steps: all.map((s, i) => ({ maneuver: s.maneuver, name: s.name, distance: (all[i + 1]?.at ?? end) - s.at })) }],
+    limits: (r.sections || []).filter(s => s.sectionType === 'SPEED_LIMIT' && s.maxSpeedLimitInKmh > 0).map(s => ({ from: s.startPointIndex, to: s.endPointIndex, max: Math.round(s.maxSpeedLimitInKmh) })),
+    lanes: (r.sections || []).filter(s => s.sectionType === 'LANES' && s.lanes?.length > 1 && s.lanes.some(l => l.follow) && s.lanes.some(l => !l.follow)).map(s => ({ from: s.startPointIndex, to: s.endPointIndex, lanes: s.lanes.map(l => ({ go: l.follow || '', all: l.directions || [] })) })),
     jams: (r.sections || []).filter(s => s.sectionType === 'TRAFFIC').map(s => ({ from: s.startPointIndex, to: s.endPointIndex, delay: s.delayInSeconds || 0, kind: s.simpleCategory })),
   };
 }
@@ -81,3 +86,15 @@ export function warn(nav, speed) {
 }
 // Ce qui a déjà été dit ne se répète pas après une mise à jour
 export const keepSaid = (jams, old = []) => jams.map(j => ({ ...j, said: old.some(o => o.said && o.from < j.to + 2000 && o.to > j.from - 2000) }));
+// Limitations et files, en mètres le long de l'itinéraire préparé
+export const place = (list, nav) => (list || []).map(s => ({ ...s, from: nav.cum[Math.min(s.from, nav.cum.length - 1)], to: nav.cum[Math.min(s.to, nav.cum.length - 1)] }));
+export const limitAt = nav => nav.limits?.find(l => nav.m >= l.from && nav.m < l.to)?.max;
+export const lanesAt = (nav, speed) => nav.lanes?.find(l => nav.m >= l.from - Math.max(250, speed * 20) && nav.m <= l.to);
+const NB = ['', '', 'les deux files', 'les trois files', 'les quatre files'];
+// « Gardez la file de droite » : seulement quand c'est simple à dire
+export function laneText({ lanes }) {
+  const on = lanes.map(l => !!l.go), n = on.filter(Boolean).length, a = on.indexOf(true), z = on.lastIndexOf(true);
+  if (z - a + 1 !== n || n > 4) return null;
+  const side = z === lanes.length - 1 ? 'de droite' : a === 0 ? 'de gauche' : 'du milieu';
+  return n === 1 ? `Prenez la file ${side}.` : `Prenez l’une ${NB[n].replace('les', 'des')} ${side}.`;
+}
