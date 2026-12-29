@@ -280,7 +280,7 @@ const SILENCE = URL.createObjectURL(new Blob([wav(new Float32Array(8000), 8000, 
 const players = [new Audio(), new Audio()];
 let player = players[0], playTimer = null;
 const GAP = .7;                   // secondes entre la fin d'une phrase et le début de la suivante
-let listening = null;             // histoire de famille en cours d'écoute
+let listening = null, aloud = false;      // histoire de famille en cours ; aloud : demandée par le bouton « Écouter »
 let mute = null, unlocked = false, unlocking = false;
 function openSound() {
   if (still()) {      // rien n'est dit : on ne prend pas la main sur la musique du téléphone
@@ -328,9 +328,10 @@ function bookmark() {
 // ---------- Mode silencieux ----------
 // À pied seulement : tout s'affiche, un signal prévient, rien n'est dit. En voiture ou à vélo, on ne lit pas en roulant.
 const canBuzz = 'vibrate' in navigator && !IOS, bell = new Audio();      // Safari ne sait pas faire vibrer l'iPhone
+const HURRY = 'Vous allez trop vite pour lire. Les récits attendent que vous marchiez.';
 let rushed = 0, tooFast = false, wasStill = false, shown = null, tapAt = 0;
 addEventListener('pointerdown', () => { tapAt = Date.now(); }, { capture: true, passive: true });
-const still = () => prefs.still === 'oui' && prefs.move === 'foot' && !listening && !(nav?.access && nav.by === 'car');
+const still = () => prefs.still === 'oui' && prefs.move === 'foot' && !(listening && aloud) && !(nav?.access && nav.by === 'car');
 const SIGNAL = { gauche: [[90, 110, 90], [880, 620]], droite: [[350], [660]], arrivee: [[350, 150, 350], [660, 830, 990]], info: [[180], [740]], recit: [[50], [520]] };
 const tones = {};
 function tone(kind) {
@@ -361,12 +362,12 @@ function stillUI() {
 // Passe d'un mode à l'autre sans perdre le récit en cours
 function switchStill() {
   wasStill = still(); openSound(); shown = null; const c = current;
-  if (speech.done && c && !c.quiz && !paused) { hush(); startPart(c.all.slice(0, c.from)); }
-  else { speech.token++; quiet(); if (speech.urgent || (speech.done && !paused)) sayNext(); }
+  if (speech.done && c?.all?.length && !c.quiz && !paused) { hush(); startPart(c.all.slice(0, c.from)); }
+  else { speech.token++; quiet(); if (still() && speech.done) { speech.queue = joined(speech.queue.slice(speech.i)); speech.i = 0; } if (speech.urgent || (speech.done && !paused)) sayNext(); }
 }
 function setStill(on) {
   prefs.still = on ? 'oui' : 'non'; save('prefs', prefs); stillUI();
-  if (!mode) return;
+  if (!mode || listening && aloud) return;
   if (!on && synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); }      // iPhone : la voix se débloque pendant un toucher
   switchStill(); toast(on ? 'Mode silencieux : rien ne sera dit' : 'La voix est de retour');
 }
@@ -815,7 +816,7 @@ async function tellStop(p) {
 // Le cœur : faut-il raconter quelque chose maintenant ?
 async function think() {
   if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav.access || nav, pos.speed))) return;
-  if (still() && tooFast) return status('Vous allez trop vite pour lire. Les récits attendent que vous marchiez.');
+  if (still() && tooFast) return status(HURRY);
   const id = run;
   if (prefs.rues === 'oui' && !(pos.accuracy > 300)) refreshNet();
   if (stopNow()) return;
@@ -857,9 +858,10 @@ setInterval(think, 3000);
 
 // ---------- Position ----------
 function moved(p) {
-  const first = !pos;
+  const first = !pos, fast = tooFast;
   if (mode === 'gps') { const v = p.speed || 0; rushed = v > 4.5 ? Math.min(8, rushed + 1) : v < 2.5 ? Math.max(0, rushed - 2) : rushed; tooFast = tooFast ? rushed > 0 : rushed >= 6; }
-  pos = p; if (still() !== wasStill) switchStill();
+  pos = p; if (!(listening && aloud) && still() !== wasStill) switchStill();
+  if (still() && tooFast !== fast) { status(tooFast ? HURRY : speech.done ? 'À lire' : 'Je cherche une histoire…'); if (!tooFast) think(); }
    me.setLatLng(p); if (!map.hasLayer(me)) me.addTo(map);
   face(p.heading);
   if (nav) navigate();
@@ -1447,11 +1449,11 @@ function hear(s, hello) {
   const same = !hello && listening === s.key;
   run++; busy = false; hush(); listening = null;
   if (same) { quietUntil = Date.now() + 15000; openSound(); return drawHear(); }
-  listening = s.key; if (paused) setPaused(false); openSound();
+  listening = s.key; aloud = !hello; if (paused) setPaused(false); openSound();
   const who = hello || (s.own ? `${s.who.id === fam.me?.id ? 'Votre histoire' : s.who.name + ' raconte'} : ${s.title}.` : `${s.who.id === fam.me?.id ? 'Vous' : s.who.name}, ${sayDay(s.at)} : ${s.title}.`);
-  if (mode) { current = { place: { id: null }, all: [], from: 0, street: true }; $('story').hidden = false; $('title').textContent = s.title; $('where').textContent = hello ? (s.own ? 'Racontée par ' : 'Découverte de ') + s.who.name : 'Carnet de famille'; badge('town'); status('Récit en cours'); $('photo').hidden = true; credit(s.place); card(); $('votes').hidden = true; $('more').disabled = true; }
+  if (mode) { current = { place: { id: null }, all: [], from: 0, street: true }; $('story').hidden = false; $('title').textContent = s.title; $('where').textContent = hello ? (s.own ? 'Racontée par ' : 'Découverte de ') + s.who.name : 'Carnet de famille'; badge('town'); status(still() ? 'À lire' : 'Récit en cours'); $('photo').hidden = true; credit(s.place); card(); $('votes').hidden = true; $('more').disabled = true; }
   nowPlaying(s.title);
-  speak([who, ...s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/)], () => { counted(s); listening = null; quietUntil = Date.now() + +prefs.gap * 1000; openSound(); drawHear(); if (mode) status('Récit terminé. Le prochain viendra tout seul.'); });
+  speak([who, ...still() ? [s.text] : s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/)], () => { counted(s); listening = null; quietUntil = Date.now() + +prefs.gap * 1000; openSound(); drawHear(); if (mode) status('Récit terminé. Le prochain viendra tout seul.'); });
   drawHear();
 }
 const drawHear = () => document.querySelectorAll('.hear').forEach(b => { b.textContent = b.dataset.key === listening ? 'Arrêter' : 'Écouter'; });
@@ -1697,7 +1699,7 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 31; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 32; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };
