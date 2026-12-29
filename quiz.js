@@ -41,3 +41,19 @@ export function recall(told, rnd = Math.random) {
 }
 export const nextQuestion = (asked, rnd = Math.random) => shuffle(BANK.filter(b => !asked.includes(b.id)), rnd)[0] || null;
 export const spokenChoices = c => `Un : ${c[0]}. Deux : ${c[1]}. Ou trois : ${c[2]} ?`;
+// Quiz de famille : retrouver le lieu d'un récit, ou la personne qui l'a rapporté. `list` : récits du carnet commun
+export function familyQuestion(list, me, asked = [], rnd = Math.random) {
+  const words = t => t.toLowerCase().split(/[^\p{L}]+/u).filter(w => w.length > 3);
+  const uniq = [...new Map(list.map(s => [s.title, s])).values()], names = [...new Set(list.map(s => s.who.name))], out = [];
+  for (const s of shuffle(uniq.filter(s => s.who.id !== me), rnd)) {
+    const w = new Set(words(s.title));
+    const clue = s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/).find(t => t.length > 30 && t.length < 220 && !words(t).some(x => w.has(x)));
+    const by = `C’est ${s.who.name} qui ${s.own ? 'raconte cette histoire' : 'l’a rapportée dans le carnet'}.`;
+    if (clue && uniq.length > 2) out.push({ id: 'fl' + s.key, q: `Carnet de famille. De quel lieu parle-t-on : « ${clue} »`, choices: [s.title, ...shuffle(uniq.filter(u => u !== s), rnd).slice(0, 2).map(u => u.title)], why: by });
+    // Une même histoire rapportée par plusieurs personnes aurait plusieurs bonnes réponses
+    if (names.length > 2 && new Set(list.filter(u => u.title === s.title).map(u => u.who.name)).size === 1)
+      out.push({ id: 'fq' + s.key, q: `Carnet de famille. Qui a rapporté l’histoire « ${s.title} » ?`, choices: [s.who.name, ...shuffle(names.filter(n => n !== s.who.name), rnd).slice(0, 2)], why: s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/)[0] });
+  }
+  const fresh = out.filter(q => !asked.includes(q.id));
+  return fresh.length ? shuffle(fresh, rnd)[0] : null;
+}

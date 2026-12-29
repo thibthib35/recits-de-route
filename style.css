@@ -158,3 +158,12 @@ h3{font-size:15px;font-weight:700;color:var(--soft);margin:20px 0 8px}
 #player .links button{flex-direction:column;gap:2px;font-size:13px;flex:1;padding:0;min-height:50px}
 @media(max-width:374px){#votes button{padding:0 10px;font-size:13px}#source{font-size:13px}}
 @media(max-height:620px) and (orientation:portrait){#welcome .motto{font-size:16px;margin-bottom:14px}#welcome .motto+p{display:none}}
+
+/* Histoires de la famille et quiz */
+#famacts #openmine{background:var(--fill)}#famhome .listens{display:block;margin-top:2px}#famhome .own{display:flex;flex-wrap:wrap;gap:8px}#famhome .own button{min-height:44px;margin-top:8px;border-radius:22px;font-size:15px}
+#mineform{display:grid;gap:16px;margin-top:12px}#mineform p{margin:0;line-height:1.45}#mineform>label,#mineform .field{display:grid;gap:8px;font-weight:700}#mineform .field *{font-weight:500}#mineform .field>label,#mineform button{font-weight:700}
+#mineform input,#mineform textarea{width:100%;box-sizing:border-box;min-width:0;min-height:50px;border:2px solid var(--line);border-radius:14px;padding:0 14px;background:var(--bg);color:var(--ink);font:inherit;font-size:16px;font-weight:500}
+#mineform textarea{padding:12px 14px;line-height:1.45;resize:vertical}#mineform .row{display:flex;gap:8px}#mineform .row input,#mineform .row button.hear,#dictate{flex:1}#mineform .row .hear{margin:0;min-height:50px;border-radius:14px;font-size:inherit}
+#mineform p:empty{display:none}#mresults{list-style:none;margin:0;padding:0;border:2px solid var(--line);border-radius:14px;overflow:hidden}#mresults button{width:100%;display:block;text-align:left;border-radius:0;background:none;padding:10px 14px}#mresults small{display:block;color:var(--soft);font-size:14px}#mresults .note{padding:12px 14px}
+#dictate[aria-pressed=true]{background:var(--coral);color:#fff}
+#fqq{font-size:19px;font-weight:700;line-height:1.35;margin:8px 0 14px}#fqc{display:grid;gap:8px}#fqc button{min-height:54px;padding:10px 16px;text-align:left;white-space:normal;line-height:1.3}#fqc .good{background:#1f7a4d;color:#fff;opacity:1}#fqc .bad{background:#a8324f;color:#fff;opacity:1}#fqw{line-height:1.45;min-height:1.45em;margin:14px 0}#fq .main{width:100%}

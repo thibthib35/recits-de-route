@@ -85,11 +85,11 @@
       <label>Code ou lien reçu<input id="famcode" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Laissez vide pour créer un groupe"></label>
       <label class="check"><input type="checkbox" id="fampast">Ajouter les lieux déjà entendus</label>
       <button class="main" id="famgo">Créer notre groupe</button>
-      <p class="fine">Le groupe verra votre prénom, les lieux dont vous avez entendu l’histoire et le jour, donc à peu près où vous êtes passé. Jamais votre position en direct. Les données sont gardées chez Google (Firebase) et lisibles par toute personne ayant le code. Vous pouvez quitter le groupe et tout retirer quand vous voulez.</p>
+      <p class="fine">Le groupe verra votre prénom, les lieux dont vous avez entendu l’histoire et le jour, donc à peu près où vous êtes passé. Jamais votre position en direct. Quand quelqu’un écoute une histoire, seul le nombre d’écoutes est compté, sans son nom. Les données sont gardées chez Google (Firebase) et lisibles par toute personne ayant le code. Vous pouvez quitter le groupe et tout retirer quand vous voulez.</p>
     </form>
     <div id="famhome" hidden>
       <div class="chips"></div>
-      <div id="famacts"><button id="openmap" class="main"><svg class="i" aria-hidden="true"><use href="#i-pin"/></svg>Carte de famille</button><button id="invite">Inviter</button></div>
+      <div id="famacts"><button id="openmap" class="main"><svg class="i" aria-hidden="true"><use href="#i-pin"/></svg>Carte de famille</button><button id="invite">Inviter</button><button id="openmine"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Raconter une histoire</button><button id="openfq"><svg class="i" aria-hidden="true"><use href="#i-quiz"/></svg>Quiz</button></div>
       <p id="famstate" role="status"></p>
       <ol></ol>
       <button id="famleave">Quitter le groupe et retirer mes lieux</button>
@@ -97,6 +97,18 @@
   </div>
   <button id="wipe">Tout effacer</button></dialog>
 <dialog id="fammap" aria-label="Carte de famille"><div id="fmap"></div><div id="fmtop"><div class="chips"></div><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div><div id="fmcard" hidden></div></dialog>
+<dialog id="mine"><div class="top"><h2 id="minetitle">Raconter une histoire</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <form id="mineform"><p>Un souvenir, une anecdote, une légende du coin. Elle sera lue à la famille quand quelqu’un passera par là.</p>
+    <label>Titre<input id="mtitle" maxlength="100" autocomplete="off" placeholder="La cabane de Papi" required></label>
+    <div class="field"><label for="mplace">Lieu</label><div class="row"><input id="mplace" type="search" autocomplete="off" placeholder="Village, adresse, monument"><button type="button" id="mfind">Chercher</button></div>
+      <button type="button" id="mhere">Là où je suis</button><ul id="mresults" hidden></ul><p id="mat" class="fine" role="status"></p></div>
+    <div class="field"><label for="mtext">Histoire</label><textarea id="mtext" rows="7" maxlength="1400" required></textarea><p id="mleft" class="fine"></p>
+      <div class="row"><button type="button" id="dictate" aria-pressed="false">Dicter</button><button type="button" id="mhear" class="hear" data-key="brouillon">Écouter</button></div>
+      <p id="mhint" class="fine" role="status"></p></div>
+    <p class="fine">Un texte sur papier ? Sur iPhone, touchez le cadre, puis « Scanner du texte ». Sur Android, copiez-le avec Google Lens et collez-le ici. Relisez toujours : une écriture à la main est parfois mal lue.</p>
+    <button class="main" id="msend">Partager avec la famille</button>
+    <p class="fine">Le titre, l’histoire et le lieu exact seront visibles par tout le groupe. Évitez l’adresse de quelqu’un sans son accord.</p></form></dialog>
+<dialog id="fq"><div class="top"><h2>Quiz de famille</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div><p id="fqn" class="fine" role="status"></p><p id="fqq"></p><div id="fqc"></div><p id="fqw" role="status"></p><button id="fqnext" class="main">Question suivante</button></dialog>
 <dialog id="move"><div class="top"><h2>Nouvelle adresse</h2><button class="close round" aria-label="Fermer"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
   <ol><li><b>Copiez votre carnet.</b><button id="copylog" class="main">Copier mon carnet</button></li>
   <li><b>Ouvrez la nouvelle adresse</b> dans Safari (iPhone) ou Chrome (Android), puis ajoutez-la à l’écran d’accueil.<a id="newhome" target="_blank" rel="noopener">aventuroad.github.io</a></li>
@@ -112,6 +124,11 @@
   <div class="group" style="margin-top:10px"><label><span>Quiz</span><select id="quiz"><option value="oui">Oui</option><option value="passager">Un passager répond</option><option value="non">Non</option></select></label></div>
   <p class="fine" style="margin-top:8px">En voiture ou à vélo, le quiz se joue à voix haute, sans toucher l’écran. « Un passager répond » affiche les boutons pendant le trajet.</p>
   <button id="forget">Oublier mes goûts</button>
+  <div id="setfam" hidden><h3>La famille</h3><div class="group">
+  <label><span>Récit croisé au départ</span><select id="cross"><option value="oui">Oui</option><option value="non">Non</option></select></label>
+  <label><span>Histoires de la famille</span><select id="ours"><option value="oui">Les raconter</option><option value="non">Ne pas les dire</option></select></label>
+  <label><span>Questions de famille</span><select id="famquiz"><option value="oui">Oui, dans le quiz</option><option value="non">Non</option></select></label></div>
+  <p class="fine" style="margin-top:8px">Au départ d’un trajet, la voix raconte une découverte faite par quelqu’un d’autre. Les histoires écrites par la famille sont racontées quand vous passez près du lieu.</p></div>
   <h3>La voix</h3><div class="group">
   <label><span>Voix</span><select id="voice"></select></label>
   <label><span>Vitesse</span><select id="rate"><option value="0.85">Lente</option><option value="1">Normale</option><option value="1.15">Rapide</option></select></label>
@@ -122,7 +139,7 @@
   <form id="take"><p class="fine">Vous avez copié votre carnet depuis l’ancienne adresse&nbsp;? Collez-le ici : lieux, tampons, J’aime et réglages reviennent.</p>
   <textarea id="taken" rows="2" aria-label="Carnet copié" placeholder="Toucher longuement, puis Coller" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea><button>Reprendre ce carnet</button><p class="fine" id="takestate" role="status"></p></form>
   <h3>Vos données</h3>
-  <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et au service d’itinéraires si vous choisissez une destination. Le carnet et les réglages restent sur ce téléphone.</p>
+  <p class="fine">Votre position est envoyée à Wikipédia et à OpenStreetMap pour trouver les lieux et les rues proches, et au service d’itinéraires si vous choisissez une destination. Le carnet et les réglages restent sur ce téléphone, sauf ce que vous partagez dans le groupe famille. Si vous touchez Dicter sur Android, votre voix est transcrite par le service de reconnaissance du navigateur (Google sur Chrome).</p>
   <p class="fine">Récits : rubrique « Le saviez-vous ? » et articles de Wikipédia, licence CC BY-SA 4.0. Voix Siwis : corpus SIWIS (Université d’Édimbourg, CC BY 4.0), moteurs Piper et eSpeak NG. Rues et carte : © contributeurs OpenStreetMap.</p>
 </dialog>
 <script src="vendor/leaflet.js"></script>

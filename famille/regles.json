@@ -28,6 +28,26 @@
             "$autre": { ".validate": false }
           }
         },
+        "o": {
+          "$quoi": {
+            ".write": "$code.matches(/^[a-km-np-z2-9]{16}$/)",
+            ".validate": "$quoi.matches(/^[a-z2-9]{8}_[0-9]{1,12}$/) && newData.hasChildren(['m', 't', 'x', 'la', 'lo', 'at'])",
+            "m": { ".validate": "newData.isString() && newData.val().length == 8" },
+            "t": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100" },
+            "x": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 1500" },
+            "la": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+            "lo": { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+            "at": { ".validate": "newData.isNumber()" },
+            "$autre": { ".validate": false }
+          }
+        },
+        "e": {
+          "$quoi": {
+            ".write": "$code.matches(/^[a-km-np-z2-9]{16}$/)",
+            ".validate": "$quoi.matches(/^[a-z2-9]{8}_[0-9]{1,12}$/)",
+            "$fois": { ".validate": "$fois.matches(/^[a-z2-9]{8}$/) && newData.val() === true" }
+          }
+        },
         "$autre": { ".validate": false }
       }
     }

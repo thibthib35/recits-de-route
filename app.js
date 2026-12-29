@@ -1,13 +1,13 @@
 import { distance, along, searchRadius, pick, buildStory, brief, opening, kind, vote, remarkable, passages, compose, paragraphs, LENGTHS, lengthOf, pickGem, nameKey } from './core.js';
 import { BADGES, add, level, goal } from './collection.js';
-import { recall, nextQuestion, shuffle, spokenChoices } from './quiz.js';
+import { recall, nextQuestion, shuffle, spokenChoices, familyQuestion } from './quiz.js';
 import { streetsNear, knownName, knownKind, streetQuestion, wittyName, person, isPerson, overpassQuery, readOverpass } from './streets.js';
 import { prepare, progress, announce, upcoming, nextStep, calm, arrow } from './nav.js';
 import { siwis, installed, risky, loadSiwis, prepare as record, forget, after, wav, LEAD } from './siwis.js';
 import { pieces } from './voice/text.js';
 import { DEMO } from './demo.js';
 import { HOME, pack as packMove, unpack, explain, restore } from './move.js';
-import { DB, family, readCode, showCode, members, stories } from './family.js';
+import { DB, family, readCode, showCode, members, stories, crossed, nearby, tidy } from './family.js';
 
 const $ = id => document.getElementById(id);
 const WIKI = 'https://fr.wikipedia.org/w/api.php';
@@ -22,7 +22,7 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter?data=';
 // ---------- Mémoire locale ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* navigation privée */ } };
-const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', ...load('prefs', {}) };
+const prefs = { len: 'moyenne', gap: '45', rate: '1', rues: 'oui', silence: 'oui', theme: '', quiz: 'oui', choice: 'rare', move: 'car', voice: '', cross: 'oui', ours: 'oui', famquiz: 'oui', ...load('prefs', {}) };
 prefs.len = lengthOf(prefs.len);
 let log = load('log', []);
 const heard = new Set(log.map(e => e.id));
@@ -430,6 +430,7 @@ function quizNow() {
   // Une fois sur deux, une question sur ce qu'on vient d'entendre
   let q = trip.length >= 3 && Math.random() < .5 ? recall(trip.slice(-8)) : null;
   if (q && asked.includes(q.id)) q = null;
+  if (!q && prefs.famquiz === 'oui' && fam.me && Math.random() < .4) q = familyQuestion(stories(fam.data), fam.me.id, asked);
   if (!q && !(q = nextQuestion(asked))) { asked = []; q = nextQuestion(asked); }
   ask(q);
 }
@@ -562,6 +563,7 @@ async function think() {
   if (!mode || !pos || paused || busy || talking() || (nav && !calm(nav, pos.speed))) return;
   const id = run;
   if (prefs.rues === 'oui' && !(pos.accuracy > 300)) refreshNet();
+  if (Date.now() >= quietUntil && familyNow()) return;
   busy = true;
   try {
     // Une panne sur les rues ne doit pas empêcher de raconter les lieux
@@ -721,6 +723,7 @@ document.addEventListener('visibilitychange', () => { keepAwake(); if (mode && d
 function start(kind) {
   if (kind === 'gps' && !navigator.geolocation) return fail('Ce navigateur ne donne pas accès à la position.');
   mode = kind; pos = null; net = netAt = null; netRetry = streetQuiet = 0; commune = ''; toldStreets.clear(); trip.length = 0; sinceQuiz = 0; anchor = null; quietUntil = retryAt = 0; follow = true; owed = true; toldAt = Date.now();
+  crossBy = kind === 'gps' ? Date.now() + 120000 : 0; if (fam.me && kind === 'gps') fam.sync().catch(() => {});
   me.setIcon(meIcon());
   openSound(); nowPlaying('Aventuroad');
   // Un premier mot dit pendant le toucher : sans cela, iPhone bloque la voix ensuite
@@ -753,6 +756,12 @@ $('demo').onclick = () => start('demo');
 $('stop').onclick = stop;
 
 // ---------- Destination ----------
+const readPlaces = d => d.features.map(f => {
+  const p = f.properties, addr = [p.housenumber, p.street].filter(Boolean).join(' ');
+  const title = p.name || addr || p.city;
+  return { title, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
+    description: [...new Set([addr, p.postcode, p.city, p.county, p.country])].filter(x => x && x !== title).join(', ') };
+}).filter(p => p.title);
 $('search').onsubmit = async e => {
   e.preventDefault();
   const q = $('dest').value.trim(); if (!q) return;
@@ -760,12 +769,7 @@ $('search').onsubmit = async e => {
   try {
     const c = pos || map.getCenter(), near = pos || map.getZoom() > 8 ? { lat: c.lat.toFixed(2), lon: (c.lon ?? c.lng).toFixed(2) } : {};
     const d = await getJSON(PHOTON + new URLSearchParams({ q, lang: 'fr', limit: 7, ...near }));
-    const found = d.features.map(f => {
-      const p = f.properties, addr = [p.housenumber, p.street].filter(Boolean).join(' ');
-      const title = p.name || addr || p.city;
-      return { title, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
-        description: [...new Set([addr, p.postcode, p.city, p.county, p.country])].filter(x => x && x !== title).join(', ') };
-    }).filter(p => p.title);
+    const found = readPlaces(d);
     if (!found.length) return showNote('Aucun lieu trouvé. Essayez une adresse avec la ville.');
     $('results').replaceChildren(...found.map(p => {
       const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('small');
@@ -882,20 +886,44 @@ function shareStories(list) {
 addEventListener('online', () => { if (fam.waiting) fam.sync().catch(() => {}); });
 async function refreshFamily() {
   if (!fam.me) return;
-  try { await fam.sync(); $('famstate').textContent = ''; }
+  try { await fam.sync(); $('famstate').textContent = fam.refused ? 'Vos histoires et vos écoutes attendent : les règles de la base doivent d’abord être mises à jour.' : ''; }
   catch { $('famstate').textContent = navigator.onLine ? 'Le carnet commun ne répond pas. Voici la dernière version reçue.' : 'Pas de réseau. Voici la dernière version reçue.'; }
   drawFamily();
 }
+// Écoutée jusqu'au bout ou lue dans le carnet : comptée une seule fois par téléphone, sans nom
+const famHeard = new Set(load('famHeard', []));
+function counted(s) {
+  if (!fam.me || !s.who || s.who.id === fam.me.id || famHeard.has(s.key)) return;
+  famHeard.add(s.key); save('famHeard', [...famHeard].slice(-2000)); fam.listened(s.key);
+  clearTimeout(famTimer); famTimer = setTimeout(() => fam.sync().catch(() => {}), 3000);
+}
+let crossBy = 0, nearAt = 0;       // jusqu'à quand le récit croisé du départ est attendu ; dernière recherche alentour
+function familyNow() {
+  if (!fam.me || mode !== 'gps') return false;
+  const id = fam.me.id;
+  if (prefs.ours === 'oui' && Date.now() - nearAt > 5000) {
+    nearAt = Date.now();
+    const s = nearby(stories(fam.data), id, famHeard, pos, distance, prefs.move === 'foot' ? 1500 : 5000);
+    if (s) { hear(s, `Une histoire de la famille, à ${sayFar(distance(pos, s))} d’ici. ${s.who.name} raconte : ${s.title}.`); return true; }
+  }
+  if (prefs.cross !== 'oui' || Date.now() > crossBy) return false;
+  const s = crossed(stories(fam.data).filter(s => !s.own || prefs.ours === 'oui'), id, famHeard, pos, distance, load('crossLast', ''));
+  if (!s) return false;
+  crossBy = 0; save('crossLast', s.who.id);
+  hear(s, s.own ? `Avant de partir, une histoire racontée par ${s.who.name} : ${s.title}.` : `Avant de partir, une découverte de ${s.who.name}, ${sayDay(s.at)} : ${s.title}.`);
+  return true;
+}
+const sayFar = m => m < 950 ? `${Math.max(50, Math.round(m / 50) * 50)} mètres` : m < 1500 ? 'un kilomètre' : `${Math.round(m / 1000)} kilomètres`;
 // Écoute d'une histoire, à l'arrêt comme en route ; toucher à nouveau l'arrête
-function hear(s) {
-  const same = listening === s.key;
+function hear(s, hello) {
+  const same = !hello && listening === s.key;
   run++; busy = false; hush(); listening = null;
   if (same) { quietUntil = Date.now() + 15000; openSound(); return drawHear(); }
   listening = s.key; if (paused) setPaused(false); openSound();
-  const who = `${s.who.id === fam.me?.id ? 'Vous' : s.who.name}, ${sayDay(s.at)} : ${s.title}.`;
-  if (mode) { current = { place: { id: null }, all: [], from: 0, street: true }; $('story').hidden = false; $('title').textContent = s.title; $('where').textContent = 'Carnet de famille'; badge('town'); $('photo').hidden = true; credit(s.place); card(); $('votes').hidden = true; $('more').disabled = true; }
+  const who = hello || (s.own ? `${s.who.id === fam.me?.id ? 'Votre histoire' : s.who.name + ' raconte'} : ${s.title}.` : `${s.who.id === fam.me?.id ? 'Vous' : s.who.name}, ${sayDay(s.at)} : ${s.title}.`);
+  if (mode) { current = { place: { id: null }, all: [], from: 0, street: true }; $('story').hidden = false; $('title').textContent = s.title; $('where').textContent = hello ? (s.own ? 'Racontée par ' : 'Découverte de ') + s.who.name : 'Carnet de famille'; badge('town'); status('Récit en cours'); $('photo').hidden = true; credit(s.place); card(); $('votes').hidden = true; $('more').disabled = true; }
   nowPlaying(s.title);
-  speak([who, ...s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/)], () => { listening = null; quietUntil = Date.now() + +prefs.gap * 1000; openSound(); drawHear(); if (mode) status('Récit terminé. Le prochain viendra tout seul.'); });
+  speak([who, ...s.text.split(/(?<=[.!?…]) (?=[A-ZÀ-Ý«])/)], () => { counted(s); listening = null; quietUntil = Date.now() + +prefs.gap * 1000; openSound(); drawHear(); if (mode) status('Récit terminé. Le prochain viendra tout seul.'); });
   drawHear();
 }
 const drawHear = () => document.querySelectorAll('.hear').forEach(b => { b.textContent = b.dataset.key === listening ? 'Arrêter' : 'Écouter'; });
@@ -909,7 +937,9 @@ function drawChips() {
     return b;
   }));
 }
+const byline = s => s.own ? `${s.who.id === fam.me.id ? 'Votre histoire' : 'Racontée par ' + s.who.name}, ${sayDay(s.at)}` : `${s.who.id === fam.me.id ? 'Vous' : s.who.name}, ${sayDay(s.at)}`;
 function drawFamily() {
+  $('setfam').hidden = !fam.me;
   $('famjoin').hidden = !!fam.me; $('famhome').hidden = !fam.me;
   if (!fam.me) return;
   if (onlyWho && !fam.data?.m?.[onlyWho]) onlyWho = null;
@@ -919,9 +949,10 @@ function drawFamily() {
   if (!list.length && !$('famstate').textContent) $('famstate').textContent = fam.data ? 'Aucune découverte pour l’instant. La prochaine histoire entendue en route apparaîtra ici.' : 'Je cherche vos découvertes…';
   document.querySelector('#famhome ol').replaceChildren(...list.map(s => {
     const li = el('li'), d = el('div'), t = el('button', 'story'), more = el('div');
-    t.type = 'button'; t.append(el('b', '', s.title), el('small', '', `${s.who.id === fam.me.id ? 'Vous' : s.who.name}, ${sayDay(s.at)}`));
-    const show = on => { more.replaceChildren(...(on ? [el('p', '', s.text), hearButton(s)] : [])); t.setAttribute('aria-expanded', on); drawHear(); };
-    t.onclick = () => { opened = opened === s.key ? null : s.key; drawFamily(); };
+    t.type = 'button'; t.append(el('b', '', s.title), el('small', '', byline(s)));
+    if (s.who.id === fam.me.id && s.listens) t.append(el('small', 'listens', `Écoutée par ${s.listens} personne${s.listens > 1 ? 's' : ''}`));
+    const show = on => { more.replaceChildren(...(on ? [el('p', '', s.text), ...(s.own && s.who.id === fam.me.id ? [ownButtons(s)] : [hearButton(s)])] : [])); t.setAttribute('aria-expanded', on); drawHear(); };
+    t.onclick = () => { opened = opened === s.key ? null : s.key; if (opened) counted(s); drawFamily(); };
     d.append(t, more); li.append(face0(s.who), d); show(opened === s.key); return li;
   }));
   drawHear();
@@ -930,11 +961,12 @@ function drawFamilyMap(fit) {
   drawChips(); fpins.clearLayers(); $('fmcard').hidden = true;
   const list = stories(fam.data, onlyWho), at = new Map();
   for (const s of list) {
-    const n = at.get(s.place) || 0; at.set(s.place, n + 1);        // même lieu, plusieurs personnes : côte à côte
+    const k = s.place ?? s.key, n = at.get(k) || 0; at.set(k, n + 1);        // même lieu, plusieurs personnes : côte à côte
     L.marker(s, { icon: L.divIcon({ className: 'fpin', html: face0(s.who), iconSize: [38, 38], iconAnchor: [19 - n * 26, 19] }), title: s.title, alt: `${s.title}, ${s.who.name}` })
       .on('click', () => {
         const x = el('button', 'hear', 'Fermer'); x.type = 'button'; x.onclick = () => { $('fmcard').hidden = true; }; x.classList.remove('hear'); x.style.marginLeft = '8px'; x.style.minHeight = '44px';
-        $('fmcard').replaceChildren(el('small', '', `${s.who.id === fam.me.id ? 'Vous' : s.who.name}, ${sayDay(s.at)}`), el('h2', '', s.title), el('p', '', s.text), hearButton(s), x);
+        counted(s);
+        $('fmcard').replaceChildren(el('small', '', byline(s)), el('h2', '', s.title), el('p', '', s.text), hearButton(s), x);
         $('fmcard').hidden = false; $('fmcard').scrollTop = 0; drawHear(); fmap.panTo(s);
       }).addTo(fpins);
   }
@@ -979,9 +1011,110 @@ $('famleave').onclick = async () => {
   try { await fam.leave(); toast('Vous avez quitté le groupe'); } catch { return toast('Pas de réseau, réessayez'); }
   drawFamily();
 };
+
+// ---------- Raconter sa propre histoire ----------
+const draft = { key: undefined, at: null };        // histoire corrigée et lieu choisi
+function drawDraft() {
+  $('minetitle').textContent = draft.key ? 'Corriger l’histoire' : 'Raconter une histoire';
+  $('msend').textContent = draft.key ? 'Enregistrer' : 'Partager avec la famille';
+  $('mat').textContent = draft.at ? `Lieu choisi : ${draft.at.title}` : '';
+  const n = $('mtext').value.length; $('mleft').textContent = n > 1100 ? `Encore ${1400 - n} caractères` : '';
+}
+const keepDraft = () => { if (!draft.key) save('draft', { title: $('mtitle').value, text: $('mtext').value, at: draft.at }); drawDraft(); };
+function openMine(s) {
+  const d = s ? { title: s.title, text: s.text, at: { title: 'celui d’avant', lat: s.lat, lon: s.lon } } : load('draft', {});
+  draft.key = s?.key; draft.at = d.at || null; $('mtitle').value = d.title || ''; $('mtext').value = d.text || '';
+  $('mplace').value = $('mhint').textContent = ''; $('mresults').hidden = true; drawDraft(); $('mine').showModal();
+}
+$('openmine').onclick = () => openMine();
+$('mtitle').oninput = $('mtext').oninput = keepDraft;
+function choosePlace(p) { draft.at = p; $('mresults').hidden = true; $('mplace').value = ''; keepDraft(); }
+$('mplace').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('mfind').click(); } };
+$('mfind').onclick = async () => {
+  const q = $('mplace').value.trim(); if (!q) return $('mplace').focus();
+  $('mat').textContent = 'Recherche…';
+  try {
+    const found = readPlaces(await getJSON(PHOTON + new URLSearchParams({ q, lang: 'fr', limit: 6 })));
+    drawDraft(); if (!found.length) { $('mat').textContent = 'Aucun lieu trouvé. Essayez avec le nom de la ville.'; return; }
+    $('mresults').replaceChildren(...found.map(p => { const li = el('li'), b = el('button', '', p.title); b.type = 'button'; b.append(el('small', '', p.description)); b.onclick = () => choosePlace(p); li.append(b); return li; }));
+    $('mresults').hidden = false;
+  } catch { $('mat').textContent = 'La recherche a échoué. Vérifiez le réseau.'; }
+};
+$('mhere').onclick = async () => {
+  $('mat').textContent = 'Je cherche votre position…';
+  try { choosePlace({ title: 'là où vous êtes maintenant', ...(mode === 'gps' && pos ? { lat: pos.lat, lon: pos.lon } : await locate()) }); }
+  catch { $('mat').textContent = 'Position introuvable. Cherchez plutôt le lieu par son nom.'; }
+};
+// Dictée. Sur iPhone, celle du clavier est la seule fiable dans une application de l'écran d'accueil.
+const Ear = window.SpeechRecognition || window.webkitSpeechRecognition;
+let ear = null;
+function stopEar() { const e = ear; ear = null; e?.stop(); $('dictate').textContent = 'Dicter'; $('dictate').setAttribute('aria-pressed', false); }
+function byKeyboard(why = '') { stopEar(); $('mhint').textContent = why + 'Touchez le micro du clavier, puis parlez. Dites « point » et « virgule » si besoin.'; $('mtext').focus(); }
+$('dictate').onclick = () => {
+  if (ear) { stopEar(); $('mhint').textContent = 'Relisez le texte avant de le partager.'; return; }
+  if (!Ear || IOS) return byKeyboard();
+  if (listening) { hush(); listening = null; drawHear(); }
+  const e = ear = new Ear(); let failed = false;
+  e.lang = 'fr-FR'; e.interimResults = false; e.continuous = false;
+  // Une pause termine la phrase : on ajoute majuscule et point, puis on écoute la suite
+  e.onresult = r => {
+    const t = r.results[r.results.length - 1][0].transcript.trim(); if (!t) return;
+    const before = $('mtext').value.trimEnd();
+    $('mtext').value = `${before}${before ? ' ' : ''}${t[0].toUpperCase()}${t.slice(1)}${/[.!?…]$/.test(t) ? '' : '.'}`.slice(0, 1400); $('mtext').scrollTop = 1e6; keepDraft();
+  };
+  e.onerror = x => { if (x.error === 'no-speech' || x.error === 'aborted') return; failed = true; if (ear === e) byKeyboard('La dictée ne répond pas ici. '); };
+  e.onend = () => { if (ear === e && !failed) try { e.start(); } catch { stopEar(); } };
+  try { e.start(); } catch { return byKeyboard('La dictée ne répond pas ici. '); }
+  $('dictate').textContent = 'Arrêter la dictée'; $('dictate').setAttribute('aria-pressed', true); $('mhint').textContent = 'Je vous écoute. Relisez ensuite le texte avant de le partager.';
+};
+$('mhear').onclick = () => {
+  const text = tidy($('mtext').value); if (!text) return $('mtext').focus();
+  stopEar(); hear({ key: 'brouillon', own: true, who: { id: fam.me.id }, title: $('mtitle').value.trim() || 'Sans titre', text, at: Date.now() });
+};
+$('mineform').onsubmit = e => {
+  e.preventDefault(); stopEar();
+  const title = $('mtitle').value.trim(), text = tidy($('mtext').value);
+  if (!title || !text) return toast('Il manque le titre ou l’histoire');
+  if (!draft.at) { $('mat').textContent = 'Choisissez le lieu de l’histoire.'; $('mplace').focus(); return; }
+  opened = fam.write({ title, text, lat: draft.at.lat, lon: draft.at.lon }, draft.key);
+  if (!draft.key) save('draft', {});
+  $('mine').close(); toast(draft.key ? 'Histoire corrigée' : 'Histoire ajoutée au carnet de famille'); drawFamily(); refreshFamily();
+};
+$('mine').addEventListener('close', () => { stopEar(); if (listening === 'brouillon') { hush(); listening = null; openSound(); drawHear(); } });
+function ownButtons(s) {
+  const box = el('div', 'own'), fixIt = el('button', '', 'Corriger'), out = el('button', '', 'Supprimer');
+  fixIt.type = out.type = 'button'; fixIt.onclick = () => openMine(s);
+  out.onclick = () => { if (!out.dataset.sure) { out.dataset.sure = 1; out.textContent = 'Toucher encore pour supprimer'; return; } fam.remove(s.key); opened = null; drawFamily(); refreshFamily(); };
+  box.append(hearButton(s), fixIt, out); return box;
+}
+
+// ---------- Quiz de famille, à l'arrêt ----------
+let fqAsked = [], fqGood = 0, fqCount = 0;
+function nextFamilyQuestion() {
+  const q = fqCount < 5 && familyQuestion(stories(fam.data), fam.me.id, fqAsked);
+  $('fqc').replaceChildren(); $('fqw').textContent = ''; $('fqnext').hidden = !!q;
+  if (!q) {
+    $('fqn').textContent = ''; $('fqnext').textContent = 'Rejouer'; $('fqnext').hidden = !fqCount;
+    $('fqq').textContent = fqCount ? `${fqGood} bonne${fqGood > 1 ? 's' : ''} réponse${fqGood > 1 ? 's' : ''} sur ${fqCount}.` : 'Il faut au moins trois lieux dans le carnet de famille, dont un rapporté par quelqu’un d’autre.';
+    fqCount = 0; return;
+  }
+  fqAsked.push(q.id); if (!fqCount++) fqGood = 0;
+  $('fqn').textContent = `Question ${fqCount}`; $('fqq').textContent = q.q.replace('Carnet de famille. ', '');
+  $('fqc').replaceChildren(...shuffle(q.choices).map(c => {
+    const b = el('button', '', c); b.type = 'button';
+    b.onclick = () => {
+      const right = c === q.choices[0]; if (right) { fqGood++; collect('quiz'); } else b.classList.add('bad');
+      for (const x of $('fqc').children) { x.disabled = true; if (x.textContent === q.choices[0]) x.classList.add('good'); }
+      $('fqw').textContent = `${right ? 'Bravo !' : 'Raté !'} ${q.why}`; $('fqnext').textContent = 'Suite'; $('fqnext').hidden = false;
+    };
+    return b;
+  }));
+}
+$('fqnext').onclick = nextFamilyQuestion;
+$('openfq').onclick = () => { fqAsked = []; fqCount = 0; $('fq').showModal(); nextFamilyQuestion(); };
 $('log').addEventListener('close', () => { if (listening && !mode) { hush(); listening = null; openSound(); nowPlaying(); } });
 if (fam.ready) {
-  $('tab-family').hidden = false;
+  $('tab-family').hidden = false; $('setfam').hidden = !fam.me;
   const code = /^#famille=/.test(location.hash) && readCode(location.hash);
   if (code) {
     history.replaceState(null, '', location.pathname);
@@ -1011,7 +1144,7 @@ $('take').onsubmit = async e => {
 $('openset').onclick = $('openset2').onclick = () => $('set').showModal();
 document.querySelectorAll('dialog').forEach(d => { d.onclick = e => { if (e.target === d) d.close(); }; });
 document.querySelectorAll('.close').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
-for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice']) {
+for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choice', 'voice', 'cross', 'ours', 'famquiz']) {
   if (k !== 'voice') $(k).value = prefs[k];
   $(k).onchange = () => { prefs[k] = $(k).value; save('prefs', prefs); if (k === 'silence') openSound(); if (k === 'voice') { siwisUI(); if (prefs.voice === '' && installed()) loadSiwis(); } if (k === 'theme') document.documentElement.dataset.theme = prefs.theme; };
 }
