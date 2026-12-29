@@ -1171,8 +1171,26 @@ for (const m of document.querySelectorAll('#moves input')) {
   m.checked = m.value === prefs.move;
   m.onchange = () => { prefs.move = m.value; save('prefs', prefs); if (dest?.loop && !mode) endNav(); else if (dest && !mode) { nav = null; drawRoute(true); } };
 }
-function panel(small) { document.body.classList.toggle('mini', small); $('grip').setAttribute('aria-expanded', !small); }
-$('grip').onclick = $('head').onclick = () => { prefs.panel = document.body.classList.contains('mini') ? 'grand' : 'petit'; save('prefs', prefs); panel(prefs.panel === 'petit'); };
+function panel(small) { $('sheet').scrollTop = 0; document.body.classList.toggle('mini', small); $('grip').setAttribute('aria-expanded', !small); }
+const isSmall = () => document.body.classList.contains('mini');
+function setPanel(small) { if (!mode || !$('grip').offsetParent) return; prefs.panel = small ? 'petit' : 'grand'; save('prefs', prefs); panel(small); }
+$('grip').onclick = $('head').onclick = () => setPanel(!isSmall());
+// Glisser vers le haut agrandit ; vers le bas réduit, depuis la poignée ou quand le texte est tout en haut
+let pull = null;
+$('sheet').addEventListener('touchstart', e => {
+  const t = e.touches[0]; pull = mode && e.touches.length === 1 && $('grip').offsetParent ? { x: t.clientX, y: t.clientY, dy: 0, free: isSmall() || $('sheet').scrollTop <= 0 || !!e.target.closest('#grip') } : null;
+}, { passive: true });
+$('sheet').addEventListener('touchmove', e => {
+  if (!pull) return;
+  const t = e.touches[0], dy = t.clientY - pull.y, dx = t.clientX - pull.x;
+  if (!pull.on) { if (!pull.free || Math.abs(dy) < 6 && Math.abs(dx) < 6) return; if (Math.abs(dx) > Math.abs(dy) || (isSmall() ? dy > 0 : dy < 0)) { pull = null; return; } pull.on = true; }
+  if (e.cancelable) e.preventDefault();
+  pull.dy = dy; if (!isSmall()) $('sheet').style.translate = `0 ${Math.max(0, Math.min(160, dy))}px`;
+}, { passive: false });
+for (const n of ['touchend', 'touchcancel']) $('sheet').addEventListener(n, () => {
+  $('sheet').style.translate = ''; const p = pull; pull = null; if (!p?.on) return;
+  if (isSmall() ? p.dy < -30 : p.dy > 45) setPanel(!isSmall());
+});
 $('silencerow').hidden = !IOS;
 function showTab(t) {
   for (const k of ['stamps', 'places', 'family']) { $(k).hidden = k !== t; $('tab-' + k).setAttribute('aria-selected', k === t); }
@@ -1507,7 +1525,7 @@ for (const k of ['len', 'gap', 'rate', 'rues', 'silence', 'theme', 'quiz', 'choi
 }
 
 // Mises à jour : cherchées à chaque retour dans l'application, installées seulement quand elle ne sert pas
-const VERSION = 26; $('version').textContent = `Aventuroad, version ${VERSION}`;
+const VERSION = 27; $('version').textContent = `Aventuroad, version ${VERSION}`;
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker; let had = !!sw.controller, stale = false;
   const renew = () => { if (stale && !mode && !dest && !$('dest').value && !document.querySelector('dialog[open]')) { stale = false; location.reload(); } };

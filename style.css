@@ -72,7 +72,10 @@ header{position:fixed;z-index:3;top:calc(12px + env(safe-area-inset-top));left:1
 #siwisbar{position:absolute;left:0;bottom:0;height:4px;background:var(--coral);transition:width .3s}
 
 /* Lecteur */
-#grip{display:block;width:100%;min-height:28px;margin:-18px 0 0;background:none;padding:0}#grip::before{content:"";display:block;width:44px;height:5px;margin:auto;border-radius:9px;background:var(--line)}
+/* Toujours visible en haut du récit, même quand le texte défile */
+#grip{display:flex;position:sticky;top:0;z-index:2;width:calc(100% + 40px);min-height:44px;margin:0 -20px;background:var(--bg);color:var(--soft);padding:0;border-radius:0;touch-action:none}#grip:active{transform:none}#grip .i{width:34px;height:24px;stroke-width:2.6}
+.mini #grip{min-height:32px}.mini #grip .i{transform:scaleY(-1)}
+#sheet{overscroll-behavior:contain;transition:translate .2s}
 #steps{display:flex;gap:4px;height:4px;margin-bottom:12px}
 #steps i{flex:1;max-width:80px;border-radius:9px;background:var(--line)}#steps .past{background:var(--coral)}#steps .now{background:var(--coral);opacity:.55}
 .speaking #steps .now{animation:beat 1.2s ease-in-out infinite alternate}@keyframes beat{to{opacity:1}}
@@ -198,7 +201,7 @@ h3{font-size:15px;font-weight:700;color:var(--soft);margin:20px 0 8px}
 [data-view=drive] #trip{padding:10px 10px 0 16px}[data-view=drive] #left{margin:8px -10px 0 -16px;padding:7px 16px}
 #head{cursor:pointer}
 @media(max-width:899px) and (orientation:portrait){
-.mini #sheet{padding-top:18px;padding-bottom:calc(10px + env(safe-area-inset-bottom))}.mini #siwis,.mini #moved,.mini #votes,.mini #player .links,.mini #more,.mini #status{display:none}
+[data-view=drive] #sheet{padding-top:0}[data-view=drive] #siwis,[data-view=drive] #moved{margin-top:14px}.mini #sheet{padding-bottom:calc(10px + env(safe-area-inset-bottom))}.mini #siwis,.mini #moved,.mini #votes,.mini #player .links,.mini #more,.mini #status{display:none}
 .mini #player{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:10px}.mini #grip,.mini #steps{grid-column:1/-1}.mini #steps{margin-bottom:8px}.mini #steps:empty{display:none}
 .mini #photo,.mini #badge{width:48px;height:48px;border-radius:14px}.mini #badge .i{width:26px;height:26px}.mini #head{gap:10px}.mini #title{font-size:17px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.mini #where{font-size:13px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mini #text{display:none}.mini #controls{display:flex;margin:0;gap:4px}.mini #pause{width:54px;height:54px}.mini #pause .i{width:28px;height:28px}.mini #next{min-height:50px;width:50px;padding:0;border-radius:50%;background:var(--fill)}.mini #next span{position:absolute;clip-path:inset(50%)}
